@@ -41,10 +41,13 @@ configurations.configureEach {
 }
 
 // Actual Minecraft client review, excluded from the deployed runtime JAR.
+val injuryReviewProtocol = "src/injuryReviewProtocol/java"
 val injuryVisual by sourceSets.creating {
+    java.srcDir(injuryReviewProtocol)
     compileClasspath += sourceSets.main.get().output
     runtimeClasspath += sourceSets.main.get().output
 }
+sourceSets.test.get().java.srcDir(injuryReviewProtocol)
 configurations[injuryVisual.implementationConfigurationName].extendsFrom(configurations.implementation.get())
 configurations[injuryVisual.compileOnlyConfigurationName].extendsFrom(configurations.compileOnly.get())
 configurations[injuryVisual.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
@@ -224,7 +227,8 @@ val verifyRuntimeRefmap by tasks.registering {
             "FoodDataRawAccess" to mapOf("saturationLevel" to "f_38697_", "foodLevel" to "f_38696_"),
             "ToastVisibilityMixin" to mapOf("render" to "m_94920_"),
             "PlayerDamageMixin" to mapOf("actuallyHurt" to "m_6475_",
-                "Lnet/minecraft/world/entity/player/Player;setHealth(F)V" to "m_21153_"),
+                "Lnet/minecraft/world/entity/player/Player;setHealth(F)V" to "m_21153_",
+                "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V" to "m_7911_"),
             "MantleHealthMixin" to mapOf("Lnet/minecraft/world/entity/player/Player;getHealth()F" to "m_21223_"),
             "LivingHealthMixin" to mapOf("heal" to "m_5634_", "setHealth" to "m_21153_",
                 "Lnet/minecraft/world/entity/LivingEntity;setHealth(F)V" to "m_21153_",

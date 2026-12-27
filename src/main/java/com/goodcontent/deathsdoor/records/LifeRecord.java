@@ -14,7 +14,7 @@ public final class LifeRecord {
     public UUID lifeId() { return lifeId; }
     public LifeRecap latest() { return latest; }
     public double value(LifeMetric metric) { return values[metric.ordinal()]; }
-    public void invalidate() { eligible = false; }
+    public void invalidate() { if (!finalized) eligible = false; }
     public void add(LifeMetric metric, double amount) {
         if (finalized || !Double.isFinite(amount) || amount <= 0) return;
         int i = metric.ordinal(); values[i] = Math.min((double) Long.MAX_VALUE, values[i] + amount);
@@ -24,6 +24,11 @@ public final class LifeRecord {
     public void nextLife() {
         lifeId = UUID.randomUUID(); partial = false; eligible = true; finalized = false; containedDeath = false;
         Arrays.fill(values, 0); Arrays.fill(milestoneIds, 0);
+    }
+    void respawnAfterDeath(java.util.function.BooleanSupplier arenaFallback) {
+        if (finalized) nextLife();
+        else if (containedDeath) containedDeath = false;
+        else if (!arenaFallback.getAsBoolean()) nextLife();
     }
     public LifeRecap freeze() {
         if (finalized) return latest;

@@ -47,6 +47,8 @@ public final class LifeRecordsGameTests {
             require(Math.abs(recap.value(LifeMetric.HP_LOST) - 12) < .001, "Lethal accepted HP must be clipped and counted exactly once, excluding absorption and setter resets; observed=" + recap.value(LifeMetric.HP_LOST) + "; damage=" + DamageLedger.snapshot(f.player));
             LifeRecords.finalDeath(f.player);
             require(f.record().latest() == recap, "Finalization is not life-ID idempotent");
+            f.player.setGameMode(GameType.CREATIVE);
+            require(f.record().latest().eligible(), "A later mode change edited a frozen life's eligibility");
             CompoundTag saved = LifeRecordsData.get(f.player.server).save(new CompoundTag());
             LifeRecordsData reopened = LifeRecordsData.load(saved);
             require(reopened.find(f.player.getUUID()).latest().equals(recap), "Restart changed frozen recap");
@@ -64,8 +66,10 @@ public final class LifeRecordsGameTests {
             UUID firstId = first.lifeId();
             ServerPlayer next = f.cloneFixture();
             next.setGameMode(GameType.SURVIVAL);
-            RevivalManager.clonePlayer(f.player, next, true);
-            require(!f.record().lifeId().equals(firstId), "Native death clone did not begin next life");
+            LifeRecords.registerArenaEligibility(player -> player == f.player);
+            try { RevivalManager.clonePlayer(f.player, next, true); }
+            finally { LifeRecords.registerArenaEligibility(player -> false); }
+            require(!f.record().lifeId().equals(firstId), "Arena membership after world death suppressed next life");
             UUID secondId = f.record().lifeId();
             ServerPlayer dimensionClone = f.cloneFixture();
             RevivalManager.clonePlayer(next, dimensionClone, false);
@@ -105,8 +109,9 @@ public final class LifeRecordsGameTests {
                 CompoundTag saved = LifeRecordsData.get(f.player.server).save(new CompoundTag());
                 require(LifeRecordsData.load(saved).find(f.player.getUUID()).lifeId().equals(id), "Arena life marker was not durable");
                 ServerPlayer respawn = f.cloneFixture();
+                LifeRecords.registerArenaEligibility(player -> false);
                 RevivalManager.clonePlayer(f.player, respawn, true);
-                require(f.record().lifeId().equals(id), "Arena native death clone changed life ID");
+                require(f.record().lifeId().equals(id), "Arena native death clone changed life ID after Arena membership cleared");
                 RevivalManager.logout(respawn);
             } finally { LifeRecords.registerArenaEligibility(player -> false); }
         });

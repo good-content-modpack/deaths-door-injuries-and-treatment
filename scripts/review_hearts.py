@@ -54,7 +54,9 @@ def reap_owned_children(exclude=()):
 
 
 def stop(process):
-    if process is None: return
+    # A reaped leader's PID may belong to someone else. Remaining descendants
+    # of an exited leader are handled by the subreaper, not by its old group ID.
+    if process is None or process.poll() is not None: return
     try: os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError: pass
     try:
@@ -136,6 +138,7 @@ def main():
                             start_new_session=True)
                         code = child.wait(timeout=1500)
                     stop(child)
+                    child = None
                     reap_owned_children(exclude=(xvfb.pid,))
                     text = logpath.read_text()
                     if source_identity() != identity:

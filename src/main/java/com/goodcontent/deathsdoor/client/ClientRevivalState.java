@@ -75,10 +75,17 @@ public final class ClientRevivalState {
                 if (InjuryClientConfig.SOUND.get() && mc.player != null)
                     mc.player.playSound(SoundEvents.ANVIL_LAND, .15f, .55f);
             }
-            case "close" -> {
-                if (!(mc.screen instanceof net.minecraft.client.gui.screens.DeathScreen)) mc.setScreen(null);
-                if (mc.player != null && !packet.text().isBlank())
-                    mc.player.displayClientMessage(net.minecraft.network.chat.Component.literal(packet.text()), true);
+            case "close-body" -> {
+                UUID subject;
+                try { subject = UUID.fromString(packet.text()); }
+                catch (IllegalArgumentException malformed) { return; }
+                if (mc.player != null && mc.player.getUUID().equals(subject)) return;
+                STATES.remove(subject);
+                if (mc.screen instanceof MendScreen screen && screen.body().playerId().equals(subject)) {
+                    mc.setScreen(null);
+                    if (mc.player != null) mc.player.displayClientMessage(
+                            net.minecraft.network.chat.Component.literal("Treatment target is no longer available"), true);
+                }
             }
             case "death-recap" -> {
                 if (mc.player != null && !mc.player.isAlive()

@@ -31,9 +31,10 @@ public final class LifeRecords {
     private static boolean collecting(ServerPlayer p) {
         if (p instanceof net.minecraftforge.common.util.FakePlayer) return false;
         LifeRecord r = record(p);
+        if (r.finalized || r.containedDeath) return false;
         GameType mode = p.gameMode.getGameModeForPlayer();
-        if (mode == GameType.CREATIVE || mode == GameType.ADVENTURE) { r.invalidate(); dirty(p); }
-        return mode == GameType.SURVIVAL && !arenaCollection.test(p) && !r.containedDeath && !r.finalized;
+        if (r.eligible && (mode == GameType.CREATIVE || mode == GameType.ADVENTURE)) { r.invalidate(); dirty(p); }
+        return mode == GameType.SURVIVAL && !arenaCollection.test(p);
     }
     public static void login(ServerPlayer p) { if (!(p instanceof net.minecraftforge.common.util.FakePlayer)) record(p); }
     public static void tick(ServerPlayer p) {
@@ -54,7 +55,7 @@ public final class LifeRecords {
         record(p).add(LifeMetric.HP_LOST, amount); dirty(p);
     }
     public static void observeLevel(ServerPlayer p) {
-        // Mode changes invalidate even a dead life, but XP maxima only observe an alive player.
+        // Uncommitted mode changes can invalidate awards; frozen lives are immutable.
         boolean collect = collecting(p);
         if (collect && p.isAlive()) { record(p).level(p.experienceLevel); dirty(p); }
     }
@@ -68,7 +69,8 @@ public final class LifeRecords {
         if (p instanceof net.minecraftforge.common.util.FakePlayer) return;
         DeathAttempt pending = PENDING.remove(p);
         LifeRecord r = record(p);
-        if ((pending != null && pending.arena) || inArena(p)) { r.containedDeath = true; dirty(p); return; }
+        if (r.finalized || r.containedDeath) return;
+        if (pending != null ? pending.arena : inArena(p)) { r.containedDeath = true; dirty(p); return; }
         if (collecting(p)) r.level(pending == null ? p.experienceLevel : pending.xp);
         r.freeze(); dirty(p); sendRecap(p);
     }
@@ -77,8 +79,7 @@ public final class LifeRecords {
         PENDING.remove(old);
         LifeRecord r = record(old);
         if (death) {
-            if (!r.containedDeath && !inArena(old)) r.nextLife();
-            else r.containedDeath = false;
+            r.respawnAfterDeath(() -> inArena(old));
             dirty(old);
         }
     }

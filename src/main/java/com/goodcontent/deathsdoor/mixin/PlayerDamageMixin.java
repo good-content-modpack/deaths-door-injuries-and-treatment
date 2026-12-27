@@ -28,12 +28,19 @@ public abstract class PlayerDamageMixin {
         return admitted;
     }
 
+    @Redirect(method = "actuallyHurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V"))
+    private void revival$paidAbsorption(Player player, float amount) {
+        float before = player.getAbsorptionAmount();
+        player.setAbsorptionAmount(amount);
+        if (player instanceof ServerPlayer serverPlayer)
+            DamageLedger.absorptionWritten(serverPlayer, before, player.getAbsorptionAmount());
+    }
+
     @Redirect(method = "actuallyHurt", at = @At(value = "INVOKE", target = "Lnet/minecraftforge/common/ForgeHooks;onLivingDamage(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/damagesource/DamageSource;F)F", remap = false))
     private float revival$acceptedDamage(LivingEntity entity, DamageSource source, float unabsorbed,
                                          DamageSource enclosingSource, float mitigated) {
         float result = ForgeHooks.onLivingDamage(entity, source, unabsorbed);
-        if (entity instanceof ServerPlayer player) DamageLedger.damaged(player, unabsorbed, result);
-        if (entity instanceof ServerPlayer player && (result > 0 || DamageLedger.absorbedInCurrentHit(player) > 0)) {
+        if (entity instanceof ServerPlayer player && DamageLedger.damaged(player, unabsorbed, result)) {
             RevivalManager.acceptedHit(player, source);
         }
         return result;

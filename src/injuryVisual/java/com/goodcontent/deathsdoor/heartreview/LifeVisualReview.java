@@ -3,6 +3,8 @@ package com.goodcontent.deathsdoor.heartreview;
 import com.goodcontent.deathsdoor.RevivalManager;
 import com.goodcontent.deathsdoor.RevivalMod;
 import com.goodcontent.deathsdoor.records.*;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -24,9 +26,13 @@ public final class LifeVisualReview {
         if (server == null || server.getPlayerList().getPlayers().size() != 1) return;
         Path root = Path.of(directory), request = root.resolve("life-scene.request");
         if (!Files.isRegularFile(request)) return;
-        String scene = Files.readString(request).strip();
+        if (!LifeReviewOwnership.authorized(server.getWorldPath(LevelResource.ROOT),
+                System.getProperty("life.review.world"), System.getProperty("life.review.token"))) return;
         ServerPlayer player = server.getPlayerList().getPlayers().get(0);
+        var existing = LifeRecordsData.get(server).save(new CompoundTag());
+        if (!LifeReviewOwnership.containsOnlyFixturePlayer(existing, player.getUUID())) return;
         if (!player.isAlive()) return; // Native respawn must complete before the next fixture.
+        String scene = Files.readString(request).strip();
         Files.delete(request);
         if (!SCENES.contains(scene)) throw new IllegalArgumentException("Unknown life review scene " + scene);
         RevivalManager.debugScenario(player, "long-history");

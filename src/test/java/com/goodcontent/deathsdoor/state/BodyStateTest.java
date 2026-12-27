@@ -57,6 +57,38 @@ class BodyStateTest {
         assertTrue(state.cureOldest(Region.HEAD, MaimType.CRACKED, "minecraft:stick", 10).isEmpty());
         assertThrows(UnsupportedOperationException.class, () -> state.activeMaims().clear());
     }
+    @Test void targetSpecificCureCannotFallBackToAnIdenticalOlderInjury() {
+        BodyState state = new BodyState();
+        Maim old = state.addMaim(Region.LEFT_LEG, MaimType.CRACKED, 1);
+        Maim selected = state.addMaim(Region.LEFT_LEG, MaimType.CRACKED, 2);
+        assertTrue(state.cureExact(selected.id(), Region.HEAD, selected.type(), "test:care", 3).isEmpty());
+        assertEquals(selected.id(), state.cureExact(selected.id(), selected.region(), selected.type(), "test:care", 3).orElseThrow().maimId());
+        assertTrue(state.cureExact(selected.id(), selected.region(), selected.type(), "test:care", 4).isEmpty());
+        assertEquals(java.util.List.of(old), state.activeMaims());
+        assertEquals(1, state.treatmentHistory().size());
+    }
+    @Test void malformedSavedIdsAreRepairedWithoutLosingInjuriesOrReusingAnIdentity() {
+        BodyState state = new BodyState();
+        for (int i = 0; i < 4; i++) state.addMaim(Region.LEFT_ARM, MaimType.BURNT, i);
+        state.cureOldest(Region.LEFT_ARM, MaimType.BURNT, "test:care", 5);
+        var saved = state.save();
+        var active = saved.getList("activeMaims", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        active.getCompound(0).putLong("id", Long.MAX_VALUE - 1);
+        active.getCompound(1).putLong("id", Long.MAX_VALUE - 1);
+        active.getCompound(2).remove("id");
+        saved.getList("treatmentHistory", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0).putLong("id", 3);
+        saved.putLong("nextMaimId", Long.MAX_VALUE);
+        var loaded = BodyState.load(saved, 6);
+        assertEquals(3, loaded.activeMaims().size());
+        assertEquals(1, loaded.treatmentHistory().size());
+        assertEquals(Long.MAX_VALUE - 1, loaded.activeMaims().get(0).id());
+        assertEquals(3, loaded.treatmentHistory().get(0).maimId());
+        var ids = new java.util.HashSet<Long>();
+        loaded.activeMaims().forEach(maim -> assertTrue(ids.add(maim.id())));
+        assertTrue(ids.add(loaded.treatmentHistory().get(0).maimId()));
+        for (int i = 0; i < 5; i++) assertTrue(ids.add(loaded.addMaim(Region.HEAD, MaimType.CRACKED, 7).id()));
+        assertEquals(loaded.activeMaims(), BodyState.load(loaded.save(), 8).activeMaims());
+    }
     @Test void persistenceAndCopiesRetainHistoryWithoutSlots() {
         BodyState state = new BodyState(); state.enterDoor(100); state.addTrauma(100);
         for (int i = 0; i < 500; i++) {
@@ -70,6 +102,26 @@ class BodyStateTest {
         assertTrue(restored.healingLocked(139)); assertEquals(1, restored.traumaCount(120));
         BodyState copy = restored.copy(); copy.clear(); assertEquals(500, restored.treatmentHistory().size());
         assertTrue(BodyState.load(state.save(), 1300).traumaExpiries().isEmpty());
+    }
+    @Test void repeatedHistoryReadsReuseTheImmutableSnapshotUntilACommittedChange() {
+        BodyState state = new BodyState();
+        state.addMaim(Region.LEFT_ARM, MaimType.OPENED, 1);
+        state.cureOldest(Region.LEFT_ARM, MaimType.OPENED, "test:care", 2);
+        var first = state.treatmentHistory();
+        state.addMaim(Region.RIGHT_ARM, MaimType.BURNT, 3);
+        state.addTrauma(3);
+        assertSame(first, state.treatmentHistory(), "An unread change must not repeatedly copy the same history");
+        var body = BodySnapshot.of(UUID.randomUUID(), 18, 20, state, 3);
+        assertEquals(body.treatmentSeconds(), state.treatmentSeconds(3, BodyTuning.DEFAULT));
+        state.cureOldest(Region.RIGHT_ARM, MaimType.BURNT, "test:care", 4);
+        var second = state.treatmentHistory();
+        assertEquals(1, first.size());
+        assertEquals(2, second.size());
+        assertThrows(UnsupportedOperationException.class, second::clear);
+        assertEquals(second, BodyState.load(state.save(), 4).treatmentHistory());
+        state.clear();
+        assertTrue(state.treatmentHistory().isEmpty());
+        assertEquals(2, second.size());
     }
     @Test void snapshotIsImmutableAndUsesActualTuningForPressure() {
         BodyState state = new BodyState(); state.enterDoor(10); state.addMaim(Region.HEAD, MaimType.BURNT, 10);

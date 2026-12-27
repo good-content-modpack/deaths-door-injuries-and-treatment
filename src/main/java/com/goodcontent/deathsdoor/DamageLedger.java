@@ -13,20 +13,25 @@ public final class DamageLedger {
 
     private static final class Frame {
         final ServerPlayer player;
-        final float incoming, healthBefore, maxHealthBefore, absorptionBefore;
-        final boolean atDoorBefore;
+        final float incoming, healthBefore, maxHealthBefore;
         float admitted, unabsorbed, applied;
-        boolean reachedDamage, committed;
+        double absorbed, healthLost;
+        boolean accepted, committed;
+        HealthDebit pendingWrite;
         Frame(ServerPlayer player, float incoming) {
             this.player = player; this.incoming = incoming;
             healthBefore = player.getHealth(); maxHealthBefore = player.getMaxHealth();
-            absorptionBefore = player.getAbsorptionAmount();
-            atDoorBefore = RevivalManager.state(player).atDoor();
         }
     }
 
     public record Summary(long hits, double incoming, double mitigation, double absorption,
                           double applied, double healthLost, double unknown) {
+        public Summary {
+            hits = Math.max(0, hits);
+            incoming = positive(incoming); mitigation = positive(mitigation); absorption = positive(absorption);
+            applied = positive(applied); healthLost = positive(healthLost);
+            if (!Double.isFinite(unknown)) unknown = 0;
+        }
         public static Summary empty() { return new Summary(0, 0, 0, 0, 0, 0, 0); }
         public CompoundTag save() {
             CompoundTag tag = new CompoundTag();
@@ -42,16 +47,20 @@ public final class DamageLedger {
         }
     }
 
-    /** Pure accumulation used by the live hook and by boundary tests. */
+    private static double positive(double value) { return Double.isFinite(value) && value > 0 ? value : 0; }
+    static boolean accepts(double applied, double absorbed) { return positive(applied) > 0 || positive(absorbed) > 0; }
+
+    /** Pure accumulation of the actual owned damage writes, not the outer hook's net player change. */
     static Summary accountHit(Summary old, float incoming, float admitted, float unabsorbed, float applied,
-                              float absorptionBefore, float absorptionAfter, float healthBefore, float healthAfter) {
-        double absorbed = Math.max(0, absorptionBefore - absorptionAfter);
-        double postMagic = Math.max(0, unabsorbed) + absorbed;
-        double mitigated = Math.max(0, admitted - postMagic);
-        double lost = Math.max(0, healthBefore - healthAfter);
-        double unknown = incoming - mitigated - absorbed - applied;
-        return new Summary(old.hits + 1, old.incoming + incoming, old.mitigation + mitigated,
-            old.absorption + absorbed, old.applied + applied, old.healthLost + lost, old.unknown + unknown);
+                              double absorbed, double lost) {
+        if (!accepts(applied, absorbed)) return old;
+        absorbed = positive(absorbed);
+        double accepted = positive(applied), observedIncoming = positive(incoming);
+        double mitigated = Math.max(0, positive(admitted) - (positive(unabsorbed) + absorbed));
+        double unknown = observedIncoming - mitigated - absorbed - accepted;
+        long hits = old.hits == Long.MAX_VALUE ? old.hits : old.hits + 1;
+        return new Summary(hits, old.incoming + observedIncoming, old.mitigation + mitigated,
+            old.absorption + absorbed, old.applied + accepted, old.healthLost + Math.min(positive(lost), accepted), old.unknown + unknown);
     }
 
     public static Summary snapshot(ServerPlayer player) { return Summary.load(player.getPersistentData().getCompound(KEY)); }
@@ -63,20 +72,49 @@ public final class DamageLedger {
     public static void admitted(ServerPlayer player, float amount) {
         Frame frame = current(player); if (frame != null) frame.admitted = amount;
     }
-    public static void damaged(ServerPlayer player, float unabsorbed, float applied) {
+    public static void absorptionWritten(ServerPlayer player, float before, float after) {
         Frame frame = current(player);
-        if (frame != null) { frame.unabsorbed = unabsorbed; frame.applied = applied; frame.reachedDamage = true; }
+        if (frame != null) frame.absorbed = positive((double) before - after);
+    }
+    public static boolean damaged(ServerPlayer player, float unabsorbed, float applied) {
+        Frame frame = current(player);
+        if (frame == null) return false;
+        frame.unabsorbed = unabsorbed;
+        frame.applied = (float) positive(applied);
+        return frame.accepted = accepts(frame.applied, frame.absorbed);
     }
     /** Accepted damage, captured before bodily modifiers can change maximum HP. */
     public record AcceptedHit(float healthBefore, float maxHealthBefore, float hpDamage) {}
     public static AcceptedHit acceptedHit(ServerPlayer player) {
         Frame frame = current(player);
-        return frame == null || !frame.reachedDamage ? null
+        return frame == null || !frame.accepted ? null
             : new AcceptedHit(frame.healthBefore, frame.maxHealthBefore, frame.applied);
     }
-    public static float absorbedInCurrentHit(ServerPlayer player) {
+
+    static void damageHealth(ServerPlayer player, boolean enteringDoor, Runnable write) {
         Frame frame = current(player);
-        return frame == null ? 0 : Math.max(0, frame.absorptionBefore - player.getAbsorptionAmount());
+        if (frame == null || frame.applied <= 0 || frame.pendingWrite != null) { write.run(); return; }
+        var debit = new HealthDebit(frame, enteringDoor);
+        frame.pendingWrite = debit;
+        try { write.run(); }
+        finally { if (frame.pendingWrite == debit) frame.pendingWrite = null; }
+    }
+
+    static HealthDebit claimDamageHealth(ServerPlayer player) {
+        Frame frame = current(player);
+        if (frame == null) return null;
+        HealthDebit debit = frame.pendingWrite;
+        frame.pendingWrite = null;
+        return debit;
+    }
+
+    static final class HealthDebit {
+        private final Frame frame;
+        private final boolean enteringDoor;
+        private HealthDebit(Frame frame, boolean enteringDoor) { this.frame = frame; this.enteringDoor = enteringDoor; }
+        void observe(float before, double ownDelta, boolean atDoor) {
+            frame.healthLost = semanticHpLoss(frame.applied, before, ownDelta, atDoor, enteringDoor);
+        }
     }
     public static void finish(ServerPlayer player) {
         Deque<Frame> stack = FRAMES.get();
@@ -91,21 +129,18 @@ public final class DamageLedger {
         Frame frame = current(player); if (frame != null) commit(player, frame);
     }
     private static void commit(ServerPlayer player, Frame frame) {
-        if (!frame.reachedDamage || frame.committed) return;
+        if (!frame.accepted || frame.committed) return;
         frame.committed = true;
-        double lost = semanticHpLoss(frame.applied, frame.healthBefore, player.getHealth(), frame.atDoorBefore, RevivalManager.state(player).atDoor());
-        com.goodcontent.deathsdoor.records.LifeRecords.acceptedHpLoss(player, lost);
-        Summary old = snapshot(player);
-        Summary next = accountHit(old, frame.incoming, frame.admitted, frame.unabsorbed, frame.applied,
-            frame.absorptionBefore, player.getAbsorptionAmount(), frame.healthBefore, player.getHealth());
+        com.goodcontent.deathsdoor.records.LifeRecords.acceptedHpLoss(player, frame.healthLost);
+        Summary next = accountHit(snapshot(player), frame.incoming, frame.admitted, frame.unabsorbed, frame.applied,
+            frame.absorbed, frame.healthLost);
         player.getPersistentData().put(KEY, next.save());
     }
-    /** Records use real bodily HP; the internal Door sentinel is neither HP lost nor HP remaining. */
-    static double semanticHpLoss(float accepted, float before, float after, boolean beforeDoor, boolean afterDoor) {
-        if (!Float.isFinite(accepted) || !Float.isFinite(before) || !Float.isFinite(after)) return 0;
-        double bodilyBefore = beforeDoor ? 0 : Math.max(0, before);
-        double bodilyAfter = afterDoor ? 0 : Math.max(0, after);
-        return Math.min(Math.max(0, accepted), Math.max(0, bodilyBefore - bodilyAfter));
+    /** HealthGate supplies only this write's change; a Door entry consumes bodily HP, not the sentinel. */
+    static double semanticHpLoss(float accepted, float before, double ownDelta, boolean atDoor, boolean enteringDoor) {
+        if (!Double.isFinite(ownDelta)) return 0;
+        double lost = enteringDoor ? positive(before) : atDoor ? 0 : Math.min(positive(before), positive(-ownDelta));
+        return Math.min(positive(accepted), lost);
     }
     private static Frame current(ServerPlayer player) {
         Deque<Frame> stack = FRAMES.get();

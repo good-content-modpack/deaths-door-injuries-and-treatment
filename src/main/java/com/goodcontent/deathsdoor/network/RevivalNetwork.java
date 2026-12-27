@@ -9,12 +9,12 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.*;
 
 public final class RevivalNetwork {
-    private static final String PROTOCOL = "10";
+    private static final String PROTOCOL = "11";
     private static final Map<UUID, LastBodiesPacket> LAST_BODIES = new HashMap<>();
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(RevivalMod.MOD_ID, "main"), () -> PROTOCOL,
             PROTOCOL::equals, PROTOCOL::equals);
-    private static final Map<UUID, UUID> VIEWERS = new HashMap<>();
+    private static final BodyInspectionViews VIEWERS = new BodyInspectionViews();
     private RevivalNetwork() {}
     public static void clear() { VIEWERS.clear(); LAST_BODIES.clear(); }
     public static void forgetBodies(ServerPlayer viewer) { LAST_BODIES.remove(viewer.getUUID()); }
@@ -57,52 +57,63 @@ public final class RevivalNetwork {
         return subject != null && isViewing(viewer, subject.getUUID());
     }
     public static boolean isViewing(ServerPlayer viewer, UUID subject) {
-        return subject.equals(VIEWERS.get(viewer.getUUID()));
+        return VIEWERS.viewing(viewer.getUUID(), subject);
     }
     public static BodyView view(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot) {
-        List<BodyView.RegionView> rows = new ArrayList<>();
-        for (Region region : Region.values()) {
-            Map<MaimType, Integer> active = new EnumMap<>(MaimType.class);
-            Map<MaimType, Integer> treated = new EnumMap<>(MaimType.class);
-            for (MaimType type : MaimType.values()) {
-                active.put(type, (int) snapshot.activeMaims().stream()
-                        .filter(maim -> maim.region() == region && maim.type() == type).count());
-                treated.put(type, (int) snapshot.treatmentHistory().stream()
-                        .filter(record -> record.region() == region && record.type() == type).count());
-            }
-            rows.add(new BodyView.RegionView(region, active, snapshot.regionalReduction(region), treated));
-        }
+        return view(viewer, subject, snapshot, BodyViewRows.from(snapshot));
+    }
+    private static BodyView view(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot, List<BodyView.RegionView> rows) {
         return new BodyView(subject.getUUID(), subject.getGameProfile().getName(),
                 snapshot.health(), snapshot.maxHealth(), snapshot.atDoor(),
                 (int) snapshot.healingLockTicks(), snapshot.traumaCount(),
                 snapshot.tuning().traumaLifetimeTicks(), snapshot.deathProbability(),
-                snapshot.functionalMultiplier(), RevivalManager.snapshot(viewer).treatmentSeconds(),
+                snapshot.functionalMultiplier(), RevivalManager.treatmentSeconds(viewer),
                 rows, RevivalManager.isTreating(viewer, subject), RevivalManager.state(subject).heartbeatRemainingTicks(RevivalManager.now(subject)));
     }
     public static void sendBody(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot) {
         if (!canInspect(viewer, subject)) return;
-        VIEWERS.put(viewer.getUUID(), subject.getUUID());
-        send(viewer, new StateSyncPacket(view(viewer, subject, snapshot), viewer == subject ? 0 : 1));
+        VIEWERS.show(viewer.getUUID(), subject.getUUID());
+        var packet = new StateSyncPacket(view(viewer, subject, snapshot), viewer == subject ? 0 : 1);
+        if (authorizedView(viewer, subject)) send(viewer, packet);
     }
-    public static void closeBody(ServerPlayer viewer) { VIEWERS.remove(viewer.getUUID()); }
+    public static void closeBody(ServerPlayer viewer) { VIEWERS.close(viewer.getUUID()); }
+
+    public static void closeSubject(ServerPlayer subject) {
+        UUID subjectId = subject.getUUID();
+        for (UUID viewerId : VIEWERS.removeSubject(subjectId)) {
+            if (viewerId.equals(subjectId)) continue;
+            ServerPlayer viewer = subject.server.getPlayerList().getPlayer(viewerId);
+            if (viewer != null) notifyClosed(viewer, subjectId);
+        }
+    }
+
+    private static void notifyClosed(ServerPlayer viewer, UUID subject) {
+        send(viewer, new UiControlPacket("close-body", subject.toString(), 0, 0));
+    }
+
+    private static boolean authorizedView(ServerPlayer viewer, ServerPlayer subject) {
+        if (!isViewing(viewer, subject)) return false;
+        if (canInspect(viewer, subject)) return true;
+        if (VIEWERS.close(viewer.getUUID(), subject.getUUID())) notifyClosed(viewer, subject.getUUID());
+        return false;
+    }
+
     public static void refreshViewing(ServerPlayer viewer, ServerPlayer subject) {
-        if (isViewing(viewer, subject))
-            send(viewer, new StateSyncPacket(view(viewer, subject, RevivalManager.snapshot(subject)),
-                    viewer == subject ? 0 : 3));
+        if (!authorizedView(viewer, subject)) return;
+        var snapshot = RevivalManager.snapshot(subject);
+        var packet = new StateSyncPacket(view(viewer, subject, snapshot), viewer == subject ? 0 : 3);
+        if (authorizedView(viewer, subject)) send(viewer, packet);
     }
     public static void sync(ServerPlayer player, BodySnapshot snapshot) {
-        send(player, new StateSyncPacket(view(player, player, snapshot), 0));
+        var rows = BodyViewRows.from(snapshot);
+        send(player, new StateSyncPacket(view(player, player, snapshot, rows), 0));
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> player), MaimSyncPacket.from(snapshot));
-        for (var entry : new ArrayList<>(VIEWERS.entrySet())) {
-            ServerPlayer viewer = player.server.getPlayerList().getPlayer(entry.getKey());
-            if (viewer == null) { VIEWERS.remove(entry.getKey()); continue; }
-            if (!entry.getValue().equals(player.getUUID()) || viewer == player) continue;
-            if (canInspect(viewer, player))
-                send(viewer, new StateSyncPacket(view(viewer, player, snapshot), 3));
-            else {
-                closeBody(viewer);
-                send(viewer, new UiControlPacket("close", "Too far away to treat", 0, 0));
-            }
+        for (UUID viewerId : VIEWERS.viewersOf(player.getUUID())) {
+            ServerPlayer viewer = player.server.getPlayerList().getPlayer(viewerId);
+            if (viewer == null) { VIEWERS.close(viewerId, player.getUUID()); continue; }
+            if (viewer == player || !authorizedView(viewer, player)) continue;
+            var packet = new StateSyncPacket(view(viewer, player, snapshot, rows), 3);
+            if (authorizedView(viewer, player)) send(viewer, packet);
         }
     }
     public static void startTracking(ServerPlayer viewer, ServerPlayer subject) {

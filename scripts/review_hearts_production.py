@@ -11,6 +11,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -132,6 +133,12 @@ def arguments(values, variables):
     return output
 
 
+def new_attempt(control, profile):
+    attempts = control / 'attempts'
+    attempts.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=profile + '-', dir=attempts))
+
+
 def main():
     global PREPARATION_DEADLINE
     enable_subreaper()
@@ -140,11 +147,11 @@ def main():
     parser.add_argument('--profile', choices=('WITH_MAX', 'absent'), required=True)
     parser.add_argument('--display', type=int, default=395)
     args = parser.parse_args()
-    control = ROOT / 'build/heart-production-control'; control.mkdir(parents=True, exist_ok=True)
-    (control / 'tmp').mkdir(exist_ok=True)
-    game = ROOT / ('build/heart-production-' + args.profile)
-    if game.exists(): shutil.rmtree(game)  # this runner owns this explicitly named disposable fixture only
-    game.mkdir(); (game / 'mods').mkdir()
+    control = ROOT / 'build/heart-production-control'
+    attempt = new_attempt(control, args.profile)
+    temporary = attempt / 'tmp'; temporary.mkdir()
+    game = attempt / 'game'; game.mkdir(); (game / 'mods').mkdir()
+    print('PRODUCTION_HEART_ATTEMPT', attempt, flush=True)
     inputs = [ROOT / 'build/libs/deaths-door-injuries-and-treatment-1.0.0.jar',
               ROOT / 'build/heart-review-control/deaths-door-injuries-and-treatment-heart-review-support.jar']
     inputs += [ROOT.parent / repo / 'build/libs' / (repo + '-1.0.0.jar')
@@ -173,7 +180,7 @@ def main():
             auth_player_name='HeartReview', version_name='1.20.1-forge-47.4.22', game_directory=game,
             assets_root=assets, assets_index_name=vanilla['assetIndex']['id'], auth_uuid='12000000000000000000000000000002',
             auth_access_token='0', clientid='0', auth_xuid='0', user_type='legacy', version_type='release', user_properties='{}')
-        command = ['java', '-Xmx3G', '-XX:ActiveProcessorCount=4', '-Dmixin.debug.countInjections=true', '-Djava.io.tmpdir=' + str(control / 'tmp'),
+        command = ['java', '-Xmx3G', '-XX:ActiveProcessorCount=4', '-Dmixin.debug.countInjections=true', '-Djava.io.tmpdir=' + str(temporary),
                    '-Dinjury.review.hearts=' + args.profile, '-Dinjury.review.smoke=true']
         command += arguments(vanilla['arguments']['jvm'] + forge['arguments']['jvm'], variables)
         command += [forge['mainClass']]
@@ -181,7 +188,7 @@ def main():
         command += ['--width', '1920', '--height', '1080']
         print('PRODUCTION_HEART_INPUT_SHA256', original, 'profile=' + args.profile, flush=True)
         xvfb = child = None
-        with (control / ('xvfb-' + args.profile + '.log')).open('w') as xlog:
+        with (attempt / 'xvfb.log').open('w') as xlog:
             try:
                 xvfb = subprocess.Popen(['unshare', '-Ur', 'Xvfb', ':' + str(args.display), '-screen', '0', '1920x1080x24',
                     '-nolisten', 'unix', '-nolock', '-listen', 'tcp', '-ac', '-noreset'], stdout=xlog, stderr=subprocess.STDOUT, start_new_session=True)
@@ -191,12 +198,13 @@ def main():
                         with socket.create_connection(('127.0.0.1', 6000 + args.display), timeout=.2): break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError('Production Xvfb unavailable')
-                env = dict(os.environ, DISPLAY='127.0.0.1:' + str(args.display), LIBGL_ALWAYS_SOFTWARE='1', TMPDIR=str(control / 'tmp'))
-                logpath = control / (args.profile + '.log')
+                env = dict(os.environ, DISPLAY='127.0.0.1:' + str(args.display), LIBGL_ALWAYS_SOFTWARE='1', TMPDIR=str(temporary))
+                logpath = attempt / 'client.log'
                 with logpath.open('w') as log:
                     child = subprocess.Popen(command, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     code = child.wait(timeout=600)
-                stop(child); reap_owned_children(exclude=(xvfb.pid,))
+                stop(child); child = None
+                reap_owned_children(exclude=(xvfb.pid,))
                 text = logpath.read_text()
                 if code or 'HEART_REVIEW_COMPLETE profile=' + args.profile not in text or 'HEART_REVIEW_FAILED' in text:
                     raise RuntimeError('Production launch review failed; inspect ' + str(logpath))

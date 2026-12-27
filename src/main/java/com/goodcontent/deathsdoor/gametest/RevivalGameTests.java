@@ -5,6 +5,7 @@ import com.goodcontent.deathsdoor.DamageLedger;
 import com.goodcontent.deathsdoor.RevivalManager;
 import com.goodcontent.deathsdoor.RevivalMod;
 import com.goodcontent.deathsdoor.api.event.InjuryEvent;
+import com.goodcontent.deathsdoor.network.RevivalNetwork;
 import com.goodcontent.deathsdoor.state.*;
 import com.goodcontent.deathsdoor.records.LifeMetric;
 import com.goodcontent.deathsdoor.records.LifeRecordsData;
@@ -22,6 +23,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -53,6 +55,7 @@ public final class RevivalGameTests {
             require(f.probe.deaths == 0 && f.probe.finalDeaths == 0 && f.player.experienceLevel == 7, "Surviving entry ran final-death consequences");
             require(!f.player.getPersistentData().contains("deaths_door:recap"), "Surviving zero crossing created a final-death recap");
             require(DamageLedger.snapshot(f.player).hits() == 1, "Surviving hit was not counted once in this life");
+            close(DamageLedger.snapshot(f.player).healthLost(), 20, "Recap entry loss must exclude the sentinel");
             close(metric(f.player, LifeMetric.DOOR_ENTRIES), 1, "True entry was not recorded exactly once");
             close(metric(f.player, LifeMetric.CHECKS_SURVIVED), 0, "Entry incorrectly counted as a postentry survived check");
         });
@@ -70,6 +73,7 @@ public final class RevivalGameTests {
             require(f.probe.finalDeaths == 1 && f.probe.deaths == 1 && f.probe.recapMaims == 0, "Bypass duplicated lifecycle or fabricated injury");
             require(f.probe.finalSource == source, "Bypass lost original damage source");
             close(DamageLedger.snapshot(f.player).applied(), 120, "Recap ledger lost accepted catastrophic damage");
+            close(DamageLedger.snapshot(f.player).healthLost(), 60, "Overkill cannot increase the recap's bodily loss");
         });
     }
 
@@ -81,6 +85,7 @@ public final class RevivalGameTests {
             require(f.player.hurt(f.player.damageSources().fall(), 40), "Absorbed fall rejected");
             require(f.player.isAlive() && RevivalManager.state(f.player).atDoor(), "Absorption was ignored by catastrophic threshold");
             close(DamageLedger.snapshot(f.player).applied(), 30, "Accepted HP amount did not exclude absorption");
+            close(DamageLedger.snapshot(f.player).absorption(), 10, "Recap must observe the actual native absorption debit");
             RevivalManager.state(f.player).clear();
             RevivalManager.refresh(f.player); RevivalManager.setHealthInternal(f.player, f.player.getMaxHealth());
             f.player.invulnerableTime = 0;
@@ -111,6 +116,10 @@ public final class RevivalGameTests {
             f.player.setInvulnerable(false);
             f.player.hurt(f.player.damageSources().generic(), 0);
             require(body.heartbeatRemainingTicks(now) == 0, "Zero-loss hit restarted heartbeat");
+            var recap = DamageLedger.snapshot(f.player);
+            require(recap.hits() == 1, "Only the actually absorbed hit belongs in the damage ledger");
+            close(recap.absorption(), 2, "Recovered paid shield was lost or repeated in the recap");
+            close(recap.healthLost(), 0, "Absorbing or rejecting a hit cannot debit bodily HP");
             close(metric(f.player, LifeMetric.CHECKS_SURVIVED), 0, "Absorbed, rejected or zero-HP hits created survived check awards");
             close(metric(f.player, LifeMetric.DOOR_ENTRIES), 0, "A fixture setter or absorbed hit created a true entry award");
         });
@@ -128,6 +137,13 @@ public final class RevivalGameTests {
                 f.player.setHealth(4);
                 require(RevivalManager.state(f.player).atDoor(), "Direct health restoration bypassed the lock");
                 require(f.player.getHealth() == RevivalManager.SENTINEL, "Rejected healing changed the sentinel");
+                f.player.invulnerableTime = 0;
+                f.probe.negativeDamage = true;
+                try { f.player.hurt(f.player.damageSources().generic(), 2); }
+                finally { f.probe.negativeDamage = false; }
+                require(f.probe.negativeDamageEvents == 1 && f.player.getHealth() == RevivalManager.SENTINEL
+                        && RevivalManager.state(f.player).activeMaims().size() == 1 && f.probe.deaths == 0,
+                    "Negative post-Forge damage must honour the healing lock without rolling an injury or death");
                 helper.runAtTickTime(helper.getTick() + 39, () -> {
                     try {
                         require(RevivalManager.now(f.player) == entered + 39, "Fixture clock drifted before the lock boundary");
@@ -150,6 +166,10 @@ public final class RevivalGameTests {
     public static void positiveHpAndAbsorptionProduceTraumaWithoutMaims(GameTestHelper helper) {
         Fixture f = new Fixture(helper);
         f.atReady(() -> {
+            var mob = net.minecraft.world.entity.EntityType.ZOMBIE.create(helper.getLevel());
+            require(mob != null, "Could not construct nonplayer healing control");
+            RevivalManager.writeHeal(mob, 5, Float.NaN);
+            close(mob.getHealth(), 5, "Nonplayer health setter was subjected to the player healing-budget gate");
             require(f.player.hurt(f.player.damageSources().generic(), 2), "Ordinary hit was rejected");
             close(f.player.getHealth(), 18, "Ordinary positive-HP damage changed");
             require(RevivalManager.state(f.player).activeMaims().isEmpty(), "Positive HP damage maimed");
@@ -198,6 +218,13 @@ public final class RevivalGameTests {
             require(f.probe.deaths == 0, "Zero crossing at certain injury risk ran death listeners");
             close(metric(f.player, LifeMetric.CHECKS_SURVIVED), 1, "Zero-maim postentry accepted HP check was not recorded exactly once");
             close(metric(f.player, LifeMetric.DOOR_ENTRIES), 1, "Positive-HP zero crossing did not record a true entry");
+            body.clear();
+            RevivalManager.setHealthInternal(f.player, 1);
+            f.player.invulnerableTime = 0;
+            f.probe.removeMaimOnEntry = true;
+            f.player.hurt(f.player.damageSources().generic(), 3);
+            require(f.probe.removedOnEntry != null && f.probe.removedOnEntry.equals(f.probe.announcedMaim)
+                    && body.activeMaims().isEmpty(), "An Entry callback removing the injury changed the identity announced by MaimAdded");
         });
     }
 
@@ -212,6 +239,7 @@ public final class RevivalGameTests {
             for (int i = 0; i < 20; i++) RevivalManager.state(f.player).addMaim(Region.LEFT_ARM, MaimType.CRACKED, RevivalManager.now(f.player));
             f.player.invulnerableTime = 0;
             DamageSource original = f.player.damageSources().generic();
+            f.probe.reenterDeath = true;
             f.player.hurt(original, 3);
             require(!f.player.isAlive() && RevivalManager.isFinalized(f.player), "Certain death was prevented, possibly by a totem");
             require(f.probe.deaths == 1 && f.probe.finalDeaths == 1, "Expected exactly one ordinary and confirmed final-death event");
@@ -335,7 +363,7 @@ public final class RevivalGameTests {
         });
     }
 
-    @GameTest(template = "empty", timeoutTicks = 150)
+    @GameTest(template = "empty", timeoutTicks = 180)
     public static void concurrentSelfAndTeammateTreatmentCuresAndConsumesOnlyOnce(GameTestHelper helper) {
         Fixture subject = new Fixture(helper);
         Fixture teammate = new Fixture(helper);
@@ -344,6 +372,12 @@ public final class RevivalGameTests {
                 teammate.player.setPos(subject.player.getX() + 1, subject.player.getY(), subject.player.getZ());
                 RevivalManager.state(subject.player).addMaim(Region.LEFT_LEG, MaimType.CRACKED, RevivalManager.now(subject.player));
                 subject.player.getInventory().clearContent(); teammate.player.getInventory().clearContent();
+                teammate.player.setGameMode(GameType.SPECTATOR);
+                RevivalManager.openBody(teammate.player, subject.player);
+                RevivalManager.startTreatment(teammate.player, subject.player);
+                require(!RevivalNetwork.isViewing(teammate.player, subject.player)
+                        && !RevivalManager.isTreating(teammate.player, subject.player), "Spectators cannot open or treat another body");
+                teammate.player.setGameMode(GameType.SURVIVAL);
                 RevivalManager.openBody(subject.player, subject.player);
                 RevivalManager.openBody(teammate.player, subject.player);
                 RevivalManager.startTreatment(subject.player, subject.player);
@@ -355,7 +389,23 @@ public final class RevivalGameTests {
                         require(subject.player.getInventory().isEmpty() && teammate.player.getInventory().isEmpty(), "Concurrent treatment changed inventory");
                         close(metric(subject.player, LifeMetric.INJURIES_TREATED), 1, "Committed concurrent cure did not count once on the subject");
                         close(metric(teammate.player, LifeMetric.INJURIES_TREATED), 0, "Teammate cure incorrectly counted the subject injury on the healer");
-                        teammate.cleanup(); subject.finish(() -> { });
+                        RevivalManager.state(subject.player).addMaim(Region.HEAD, MaimType.CRACKED, RevivalManager.now(subject.player));
+                        subject.probe.onTreated = healer -> {
+                            RevivalManager.cancelTreatment(subject.player, "GameTest replaced this session");
+                            RevivalManager.cancelTreatment(teammate.player, "GameTest replaced this session");
+                            RevivalManager.state(teammate.player).addMaim(Region.HEAD, MaimType.CRACKED, RevivalManager.now(healer));
+                            RevivalManager.openBody(healer, teammate.player);
+                            RevivalManager.startTreatment(healer, teammate.player);
+                            // Check on the next tick, after the retired callback has returned to its caller.
+                            helper.runAtTickTime(helper.getTick() + 1, () -> subject.finish(() -> {
+                                try {
+                                    require(RevivalManager.isTreating(healer, teammate.player),
+                                            "A retired session cannot cancel its callback's replacement");
+                                } finally { teammate.cleanup(); }
+                            }));
+                        };
+                        RevivalManager.openBody(subject.player, subject.player);
+                        RevivalManager.startTreatment(subject.player, subject.player);
                     } catch (Throwable failure) { teammate.cleanup(); subject.fail(failure); }
                 });
             } catch (Throwable failure) { teammate.cleanup(); subject.fail(failure); }
@@ -475,18 +525,37 @@ public final class RevivalGameTests {
         final ServerPlayer player;
         int deaths, finalDeaths, xpAtDeath, recapMaims, traumas, amplifications;
         DamageSource source, finalSource;
-        boolean cancel;
+        boolean cancel, reenterDeath, negativeDamage, removeMaimOnEntry;
+        int negativeDamageEvents;
+        Maim removedOnEntry, announcedMaim;
+        java.util.function.Consumer<ServerPlayer> onTreated;
         DeathProbe(ServerPlayer player) { this.player = player; }
         @SubscribeEvent(priority = EventPriority.NORMAL)
         public void ordinary(LivingDeathEvent event) {
             if (event.getEntity() != player) return;
             if (cancel) { event.setCanceled(true); return; }
             deaths++; source = event.getSource(); xpAtDeath = player.experienceLevel;
+            if (reenterDeath) { reenterDeath = false; player.die(event.getSource()); }
+        }
+        @SubscribeEvent public void damage(LivingDamageEvent event) {
+            if (event.getEntity() == player && negativeDamage) { negativeDamageEvents++; event.setAmount(-4); }
+        }
+        @SubscribeEvent public void entered(InjuryEvent.EnteredDoor event) {
+            if (event.getEntity() != player || !removeMaimOnEntry) return;
+            var body = RevivalManager.state(player);
+            removedOnEntry = body.activeMaims().get(0);
+            body.cureOldest(removedOnEntry.region(), removedOnEntry.type(), "deaths_door:gametest", RevivalManager.now(player));
+        }
+        @SubscribeEvent public void maim(InjuryEvent.MaimAdded event) {
+            if (event.getEntity() == player) announcedMaim = event.maim();
         }
         @SubscribeEvent public void trauma(InjuryEvent.TraumaIncreased event) {
             if(event.getEntity()!=player)return;
             traumas++;
             if(event.amplifiedExistingInjury())amplifications++;
+        }
+        @SubscribeEvent public void treated(InjuryEvent.Treated event) {
+            if (event.getEntity() == player && onTreated != null) onTreated.accept(event.healer());
         }
         @SubscribeEvent
         public void finalized(InjuryEvent.FinalDeath event) {

@@ -29,6 +29,33 @@ class LastBodiesPacketTest {
         assertTrue(LastBodiesPacket.nearby(online, viewer, NETHER, eye).bodies().isEmpty());
     }
 
+    @Test void rejectsCountsBeforeReadingBodyData() {
+        for (int count : new int[]{-1, 1, LastBodiesPacket.MAX_BODIES + 1}) {
+            var buf = new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                buf.writeVarInt(count);
+                assertThrows(io.netty.handler.codec.DecoderException.class, () -> LastBodiesPacket.decode(buf));
+                assertFalse(buf.isReadable());
+            } finally { buf.release(); }
+        }
+    }
+
+    @Test void maximumSnapshotRetainsClosestAndRoundTrips() {
+        var sites = new java.util.ArrayList<LastBodiesPacket.Body>();
+        var distant = body(owner, 30);
+        sites.add(distant);
+        for (int i = 0; i < LastBodiesPacket.MAX_BODIES; i++) sites.add(body(new UUID(10, i), 1));
+        var packet = LastBodiesPacket.nearby(sites, viewer, OVERWORLD, eye);
+        assertEquals(LastBodiesPacket.MAX_BODIES, packet.bodies().size());
+        assertFalse(packet.bodies().contains(distant));
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            LastBodiesPacket.encode(packet, buf);
+            assertEquals(packet, LastBodiesPacket.decode(buf));
+            assertFalse(buf.isReadable());
+        } finally { buf.release(); }
+    }
+
     @Test void snapshotsRoundTripReplacementAndRemoval() {
         var first = body(owner, -10);
         var next = body(owner, 20);

@@ -6,8 +6,10 @@ import net.minecraft.nbt.Tag;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.DoubleSupplier;
 
 /** Mutable current-life state, accessed on the authoritative server thread only. */
@@ -18,8 +20,10 @@ public final class BodyState {
     public static final int HEARTBEAT_WINDOW_TICKS = 600;
     private long heartbeatUntil;
     private long nextMaimId = 1;
+    private boolean sparseMaimIds;
     private final List<Maim> activeMaims = new ArrayList<>();
     private final List<TreatmentRecord> treatmentHistory = new ArrayList<>();
+    private List<TreatmentRecord> historySnapshot;
     private final List<Long> traumaExpiries = new ArrayList<>();
 
     public boolean atDoor() { return atDoor; }
@@ -31,7 +35,13 @@ public final class BodyState {
     /** Called only after native damage admission established actual HP or absorption loss. */
     public void refreshHeartbeat(long now) { if (atDoor) heartbeatUntil = now + HEARTBEAT_WINDOW_TICKS; }
     public List<Maim> activeMaims() { return List.copyOf(activeMaims); }
-    public List<TreatmentRecord> treatmentHistory() { return List.copyOf(treatmentHistory); }
+    public List<TreatmentRecord> treatmentHistory() {
+        if (historySnapshot == null) historySnapshot = List.copyOf(treatmentHistory);
+        return historySnapshot;
+    }
+    public double treatmentSeconds(long now, BodyTuning tuning) {
+        return BodyRules.treatmentSeconds(count(Region.LEFT_ARM) + count(Region.RIGHT_ARM), traumaCount(now), tuning);
+    }
     public List<Long> traumaExpiries() { return List.copyOf(traumaExpiries); }
     public int count(Region region) { return (int) activeMaims.stream().filter(m -> m.region() == region).count(); }
 
@@ -58,6 +68,13 @@ public final class BodyState {
         return true;
     }
     public Maim addMaim(Region region, MaimType type, long now) {
+        if (sparseMaimIds || !usableId(nextMaimId)) {
+            // Only malformed/extreme saves need hole-filling instead of the normal monotonic counter.
+            sparseMaimIds = true;
+            var allocated = allocatedIds();
+            while (usableId(nextMaimId) && allocated.contains(nextMaimId)) nextMaimId++;
+            if (!usableId(nextMaimId)) nextMaimId = firstUnusedId(allocated);
+        }
         Maim maim = new Maim(nextMaimId++, region, type, now);
         activeMaims.add(maim);
         return maim;
@@ -65,12 +82,30 @@ public final class BodyState {
     public Optional<TreatmentRecord> cureOldest(Region region, MaimType type, String itemId, long now) {
         Optional<Maim> target = activeMaims.stream().filter(m -> m.region() == region && m.type() == type)
             .min(Comparator.comparingLong(Maim::tick).thenComparingLong(Maim::id));
-        return target.map(maim -> {
-            activeMaims.remove(maim);
-            TreatmentRecord record = new TreatmentRecord(maim.id(), region, type, itemId, now);
-            treatmentHistory.add(record);
-            return record;
-        });
+        return target.map(maim -> cure(maim, itemId, now));
+    }
+    public Optional<TreatmentRecord> cureExact(long id, Region region, MaimType type, String itemId, long now) {
+        return activeMaims.stream().filter(maim -> maim.id() == id && maim.region() == region && maim.type() == type)
+            .findFirst().map(maim -> cure(maim, itemId, now));
+    }
+    private TreatmentRecord cure(Maim maim, String itemId, long now) {
+        activeMaims.remove(maim);
+        var record = new TreatmentRecord(maim.id(), maim.region(), maim.type(), itemId, now);
+        treatmentHistory.add(record);
+        historySnapshot = null;
+        return record;
+    }
+    private Set<Long> allocatedIds() {
+        var ids = new HashSet<Long>();
+        activeMaims.forEach(maim -> ids.add(maim.id()));
+        treatmentHistory.forEach(record -> ids.add(record.maimId()));
+        return ids;
+    }
+    private static boolean usableId(long id) { return id > 0 && id < Long.MAX_VALUE; }
+    private static long firstUnusedId(Set<Long> ids) {
+        long id = 1;
+        while (ids.contains(id)) id++;
+        return id;
     }
     public void addTrauma(long now) { addTrauma(now, BodyTuning.DEFAULT); }
     public void addTrauma(long now, BodyTuning tuning) {
@@ -97,11 +132,13 @@ public final class BodyState {
     public enum HitResult { HEALTH_DAMAGE, ENTERED_DOOR, MAIMED, FINAL_DEATH }
 
     public void clear() {
-        exitDoor(); activeMaims.clear(); treatmentHistory.clear(); traumaExpiries.clear(); nextMaimId = 1;
+        exitDoor(); activeMaims.clear(); treatmentHistory.clear(); historySnapshot = null;
+        traumaExpiries.clear(); nextMaimId = 1; sparseMaimIds = false;
     }
     public BodyState copy() {
         BodyState copy = new BodyState();
-        copy.atDoor = atDoor; copy.healingLockedUntil = healingLockedUntil; copy.heartbeatUntil = heartbeatUntil; copy.nextMaimId = nextMaimId;
+        copy.atDoor = atDoor; copy.healingLockedUntil = healingLockedUntil; copy.heartbeatUntil = heartbeatUntil;
+        copy.nextMaimId = nextMaimId; copy.sparseMaimIds = sparseMaimIds;
         copy.activeMaims.addAll(activeMaims); copy.treatmentHistory.addAll(treatmentHistory); copy.traumaExpiries.addAll(traumaExpiries);
         return copy;
     }
@@ -130,22 +167,52 @@ public final class BodyState {
         BodyState state = new BodyState();
         state.atDoor = tag.getBoolean("atDoor"); state.healingLockedUntil = tag.getLong("healingLockedUntil");
         state.heartbeatUntil = state.atDoor ? tag.getLong("heartbeatUntil") : 0;
-        state.nextMaimId = Math.max(1, tag.getLong("nextMaimId"));
-        for (Tag raw : tag.getList("activeMaims", Tag.TAG_COMPOUND)) {
+        ListTag active = tag.getList("activeMaims", Tag.TAG_COMPOUND);
+        ListTag history = tag.getList("treatmentHistory", Tag.TAG_COMPOUND);
+        var ids = new SavedMaimIds(active, history);
+        for (Tag raw : active) {
             CompoundTag entry = (CompoundTag) raw;
             try {
-                Maim m = new Maim(entry.getLong("id"), Region.valueOf(entry.getString("region")), MaimType.valueOf(entry.getString("type")), entry.getLong("tick"));
-                state.activeMaims.add(m); state.nextMaimId = Math.max(state.nextMaimId, m.id() + 1);
+                Region region = Region.valueOf(entry.getString("region"));
+                MaimType type = MaimType.valueOf(entry.getString("type"));
+                state.activeMaims.add(new Maim(ids.claim(entry), region, type, entry.getLong("tick")));
             } catch (IllegalArgumentException ignored) { /* Unrecognized future region/type must not corrupt other bodily records. */ }
         }
-        for (Tag raw : tag.getList("treatmentHistory", Tag.TAG_COMPOUND)) {
+        for (Tag raw : history) {
             CompoundTag entry = (CompoundTag) raw;
             try {
-                TreatmentRecord record = new TreatmentRecord(entry.getLong("id"), Region.valueOf(entry.getString("region")), MaimType.valueOf(entry.getString("type")), entry.getString("itemId"), entry.getLong("tick"));
-                state.treatmentHistory.add(record); state.nextMaimId = Math.max(state.nextMaimId, record.maimId() + 1);
+                Region region = Region.valueOf(entry.getString("region"));
+                MaimType type = MaimType.valueOf(entry.getString("type"));
+                state.treatmentHistory.add(new TreatmentRecord(ids.claim(entry), region, type, entry.getString("itemId"), entry.getLong("tick")));
             } catch (IllegalArgumentException ignored) { /* Other readable history survives unknown future entries. */ }
         }
+        long savedNext = tag.getLong("nextMaimId");
+        long next = Math.max(usableId(savedNext) ? savedNext : 1, ids.maximum + 1);
+        state.sparseMaimIds = !usableId(next);
+        state.nextMaimId = state.sparseMaimIds ? firstUnusedId(ids.used) : next;
         for (long expiry : tag.getLongArray("traumaExpiries")) if (expiry > now) state.traumaExpiries.add(expiry);
         return state;
+    }
+
+    private static final class SavedMaimIds {
+        final Set<Long> reserved = new HashSet<>(), used = new HashSet<>();
+        long repair = 1, maximum;
+        SavedMaimIds(ListTag active, ListTag history) {
+            for (var rows : List.of(active, history)) for (Tag raw : rows) {
+                long id = readId((CompoundTag) raw);
+                if (usableId(id)) reserved.add(id);
+            }
+        }
+        long claim(CompoundTag entry) {
+            long id = readId(entry);
+            if (!usableId(id) || !used.add(id)) {
+                while (reserved.contains(repair)) repair++;
+                id = repair++;
+                used.add(id);
+            }
+            maximum = Math.max(maximum, id);
+            return id;
+        }
+        private static long readId(CompoundTag entry) { return entry.contains("id", Tag.TAG_LONG) ? entry.getLong("id") : 0; }
     }
 }

@@ -108,7 +108,16 @@ public final class BodyPersistenceGameTests {
             CompoundTag legacy = new CompoundTag(); legacy.putInt("ticksLeft", 900); legacy.putFloat("reviveProgress", 25);
             f.player.getPersistentData().put("deaths_door:state", legacy);
             f.player.setForcedPose(Pose.SWIMMING);
-            BodyState migrated = RevivalManager.state(f.player);
+            BodyState[] observed = new BodyState[1];
+            f.player.onUpdate = () -> {
+                if (f.player.getHealth() != RevivalManager.SENTINEL) return;
+                require(f.player.getPersistentData().contains(BodyState.ROOT_TAG), "Sentinel observer saw no published migration");
+                observed[0] = RevivalManager.state(f.player);
+            };
+            BodyState migrated;
+            try { migrated = RevivalManager.state(f.player); }
+            finally { f.player.onUpdate = null; }
+            require(observed[0] == migrated, "Reentrant sentinel observer missed the migrated body");
             require(migrated.atDoor() && f.player.isAlive(), "Existing downed episode was not migrated into active Death's Door");
             require(migrated.healingLockedUntil() == RevivalManager.now(f.player) + RevivalConfig.tuning().healingLockTicks(), "Migration did not start its healing lock");
             require(migrated.activeMaims().isEmpty() && migrated.treatmentHistory().isEmpty(), "Migration fabricated bodily records");
@@ -119,11 +128,21 @@ public final class BodyPersistenceGameTests {
     }
 
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
+    private static final class ObservablePlayer extends ServerPlayer {
+        Runnable onUpdate;
+        ObservablePlayer(GameTestHelper helper, GameProfile profile) {
+            super(helper.getLevel().getServer(), helper.getLevel(), profile);
+        }
+        @Override public void onSyncedDataUpdated(net.minecraft.network.syncher.EntityDataAccessor<?> key) {
+            super.onSyncedDataUpdated(key);
+            if (onUpdate != null) onUpdate.run();
+        }
+    }
     private static final class Fixture {
-        final GameTestHelper helper; final ServerPlayer player; final EmbeddedChannel channel;
+        final GameTestHelper helper; final ObservablePlayer player; final EmbeddedChannel channel;
         Fixture(GameTestHelper helper) {
             this.helper = helper;
-            player = new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(), new GameProfile(UUID.randomUUID(), "save-" + UUID.randomUUID().toString().substring(0, 8)));
+            player = new ObservablePlayer(helper, new GameProfile(UUID.randomUUID(), "save-" + UUID.randomUUID().toString().substring(0, 8)));
             Connection wire = new Connection(PacketFlow.SERVERBOUND); channel = new EmbeddedChannel(wire);
             player.server.getPlayerList().placeNewPlayer(wire, player); player.setGameMode(GameType.SURVIVAL); player.setNoGravity(true);
             var pos = helper.absolutePos(new net.minecraft.core.BlockPos(1, 3, 1)); player.setPos(pos.getX() + .5, pos.getY(), pos.getZ() + .5);

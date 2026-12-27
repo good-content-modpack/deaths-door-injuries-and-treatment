@@ -54,17 +54,23 @@ public final class RevivalManager {
     public static long now(ServerPlayer player) { return player.server.overworld().getGameTime(); }
     public static boolean eligible(ServerPlayer p) { return !p.isCreative() && !p.isSpectator() && !isFinalized(p); }
     public static BodyState state(ServerPlayer p) {
-        return STATES.computeIfAbsent(p, player -> {
-            BodyState body = BodyState.load(player.getPersistentData().getCompound(BodyState.ROOT_TAG), now(player));
-            if (player.getPersistentData().contains(LEGACY)) {
-                body.enterDoor(now(player), RevivalConfig.tuning());
-                player.getPersistentData().remove(LEGACY);
-                player.setForcedPose(null);
-                setHealthInternal(player, SENTINEL, HealthGate.WriteKind.LEGACY_SENTINEL_INIT);
-                player.getPersistentData().put(BodyState.ROOT_TAG, body.save());
-            }
-            return body;
-        });
+        BodyState cached = STATES.get(p);
+        if (cached != null) return cached;
+        var data = p.getPersistentData();
+        BodyState body = BodyState.load(data.getCompound(BodyState.ROOT_TAG), now(p));
+        boolean legacy = data.contains(LEGACY);
+        if (legacy) {
+            body.enterDoor(now(p), RevivalConfig.tuning());
+            data.put(BodyState.ROOT_TAG, body.save());
+            data.remove(LEGACY);
+        }
+        STATES.put(p, body);
+        if (legacy) {
+            // Health observers may synchronously ask for this body during migration.
+            p.setForcedPose(null);
+            setHealthInternal(p, SENTINEL, HealthGate.WriteKind.LEGACY_SENTINEL_INIT);
+        }
+        return body;
     }
     public static BodySnapshot snapshot(ServerPlayer p) {
         return BodySnapshot.of(p.getUUID(), p.getHealth(), p.getMaxHealth(), state(p), now(p), RevivalConfig.tuning());
@@ -82,6 +88,7 @@ public final class RevivalManager {
     /** Called only at heal's actual setHealth invocation, with live post-Forge slot-1 amount.
      * The source can be claimed once; nested callback direct writes cannot reuse its budget. */
     public static void writeHeal(LivingEntity entity, float target, float earnedAmount) {
+        if (!(entity instanceof ServerPlayer p) || p.server == null) { entity.setHealth(target); return; }
         if (!Float.isFinite(earnedAmount) || earnedAmount <= 0) throw new IllegalArgumentException("Invalid native heal budget");
         try (var scope = HEALTH_SOURCES.open(entity, HealthGate.WriteKind.HEAL_CALL, earnedAmount)) {
             entity.setHealth(target);
@@ -101,6 +108,8 @@ public final class RevivalManager {
                                    java.util.function.Consumer<Float> nativeWriter) {
         if (!(entity instanceof ServerPlayer p) || p.server == null) { nativeWriter.accept(nativeClamped); return; }
         var origin = HEALTH_SOURCES.claim(p);
+        var damageDebit = origin.kind() == HealthGate.WriteKind.DAMAGE_WRITE || origin.kind() == HealthGate.WriteKind.DAMAGE_SENTINEL
+                ? DamageLedger.claimDamageHealth(p) : null;
         boolean capturedStructural = switch (origin.kind()) {
             case DAMAGE_SENTINEL, LEGACY_SENTINEL_INIT, CANCELED_DEATH_ROLLBACK, DEBUG_SETUP -> true;
             default -> false;
@@ -140,7 +149,11 @@ public final class RevivalManager {
             }
         }, (frame, decision, normal) -> HealthGate.Writes.finishCallbacks(() -> {
             // Also called with null decision if preflight threw after publishing pending state.
-            if (context[0] != null) gate.afterWrite(context[0], decision, frame.after(), normal);
+            if (context[0] != null) {
+                if (damageDebit != null && normal)
+                    damageDebit.observe(frame.before(), frame.ownDelta(), context[0].doorEligibility() != HealthGate.DoorEligibility.NOT_AT_DOOR);
+                gate.afterWrite(context[0], decision, frame.after(), normal);
+            }
         }, () -> {
             if (context[0] != null && !structuralWrite(context[0].kind())
                     && body != null && !isFinalized(p) && p.getHealth() > 0
@@ -164,25 +177,45 @@ public final class RevivalManager {
         if (after.traumaCount() > before.traumaCount())
             MinecraftForge.EVENT_BUS.post(new InjuryEvent.TraumaIncreased(p, before, after, source));
     }
+    private static void setDamageHealth(ServerPlayer p, float health, HealthGate.WriteKind kind, boolean observeDamage, boolean enteringDoor) {
+        if (observeDamage) DamageLedger.damageHealth(p, enteringDoor, () -> setHealthInternal(p, health, kind));
+        else setHealthInternal(p, health, kind);
+    }
     public static void applyDamageHealth(ServerPlayer p, DamageSource source, float proposed) {
+        applyDamageHealth(p, source, proposed, true);
+    }
+    private static void applyDamageHealth(ServerPlayer p, DamageSource source, float proposed, boolean observeDamage) {
+        if (proposed > p.getHealth()) {
+            // Forge can turn the native damage setter into a positive HP write. The
+            // primitive classifies that as ordinary recovery, never an injury roll.
+            setHealthInternal(p, proposed, HealthGate.WriteKind.DAMAGE_WRITE);
+            return;
+        }
         if (!eligible(p) || bypasses(source)) {
             com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(p, "damage", "damage.route", "native", "ineligible_or_bypass");
-            setHealthInternal(p, proposed, HealthGate.WriteKind.DAMAGE_WRITE); return;
+            setDamageHealth(p, proposed, HealthGate.WriteKind.DAMAGE_WRITE, observeDamage, false); return;
         }
-        DamageLedger.AcceptedHit hit = DamageLedger.acceptedHit(p);
+        DamageLedger.AcceptedHit hit = observeDamage ? DamageLedger.acceptedHit(p) : null;
         if (hit != null && CatastrophicFall.bypasses(source.is(DamageTypeTags.IS_FALL), hit.hpDamage(), hit.maxHealthBefore())) {
             // Mark this attempt so LivingDeathEvent does not reinterpret it as another Door hit.
             TERMINATING.add(p);
             CATASTROPHIC_HEALTH.put(p, hit.healthBefore());
             com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(p, "damage", "death.attempt", "pending", "catastrophic_fall");
-            setHealthInternal(p, 0, HealthGate.WriteKind.DAMAGE_WRITE);
+            setDamageHealth(p, 0, HealthGate.WriteKind.DAMAGE_WRITE, observeDamage, false);
             return;
         }
         BodyState body = state(p);
-        if (!body.atDoor() && proposed > 0) { setHealthInternal(p, proposed, HealthGate.WriteKind.DAMAGE_WRITE); return; }
+        if (!body.atDoor() && proposed > 0) { setDamageHealth(p, proposed, HealthGate.WriteKind.DAMAGE_WRITE, observeDamage, false); return; }
         Region region = region(p, source);
         MaimType type = type(source);
         var result = body.resolveHit(proposed <= 0, region, type, now(p), p.getRandom()::nextDouble, RevivalConfig.tuning());
+        Maim maim = switch (result) {
+            case ENTERED_DOOR, MAIMED -> {
+                var active = body.activeMaims();
+                yield active.get(active.size() - 1);
+            }
+            default -> null;
+        };
         if (com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.LOG.enabled("damage"))
             com.goodcontent.deathsdoor.diagnostics.DoorObservation.resolved(
                 com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.LOG,
@@ -191,17 +224,16 @@ public final class RevivalManager {
         if (result == BodyState.HitResult.FINAL_DEATH) {
             TERMINATING.add(p);
             PENDING_ROLLED_MAIMS.put(p, new PendingRolledMaim(region, type));
-            setHealthInternal(p, 0, HealthGate.WriteKind.DAMAGE_WRITE);
+            setDamageHealth(p, 0, HealthGate.WriteKind.DAMAGE_WRITE, observeDamage, false);
             return;
         }
-        setHealthInternal(p, SENTINEL, HealthGate.WriteKind.DAMAGE_SENTINEL);
+        setDamageHealth(p, SENTINEL, HealthGate.WriteKind.DAMAGE_SENTINEL, observeDamage, result == BodyState.HitResult.ENTERED_DOOR);
         save(p); DIRTY.add(p); applyModifiers(p);
         if (result == BodyState.HitResult.ENTERED_DOOR) {
             LifeRecords.add(p, LifeMetric.DOOR_ENTRIES, 1);
             MinecraftForge.EVENT_BUS.post(new InjuryEvent.EnteredDoor(p, snapshot(p), source));
         } else if (hit != null && hit.hpDamage() > 0) LifeRecords.add(p, LifeMetric.CHECKS_SURVIVED, 1);
-        Maim maim = body.activeMaims().get(body.activeMaims().size() - 1);
-        announceMaim(p, maim);
+        if (maim != null) announceMaim(p, maim);
     }
     private static void announceMaim(ServerPlayer p, Maim maim) {
         MinecraftForge.EVENT_BUS.post(new InjuryEvent.MaimAdded(p, snapshot(p), maim));
@@ -224,7 +256,7 @@ public final class RevivalManager {
     }
     /** Catch direct eligible die() calls that did not pass ordinary damage application. */
     public static void interceptedDirectDeath(ServerPlayer p, DamageSource source) {
-        acceptedHit(p, source); applyDamageHealth(p, source, 0); afterDamage(p);
+        acceptedHit(p, source); applyDamageHealth(p, source, 0, false); afterDamage(p);
     }
     public static boolean bypasses(DamageSource source) {
         String id = source.typeHolder().unwrapKey().map(k -> k.location().toString()).orElse(source.getMsgId());
@@ -303,7 +335,7 @@ public final class RevivalManager {
         for (Treatment treatment : List.copyOf(TREATMENTS.values())) tickTreatment(server, treatment);
     }
     public static boolean validTreatmentTarget(ServerPlayer viewer, ServerPlayer subject) {
-        return subject != null && viewer.isAlive() && subject.isAlive() && !isFinalized(viewer) && !isFinalized(subject)
+        return subject != null && viewer.isAlive() && !viewer.isSpectator() && subject.isAlive() && !isFinalized(viewer) && !isFinalized(subject)
             && viewer.level() == subject.level() && (viewer == subject || viewer.distanceToSqr(subject) <= Math.pow(Math.min(RevivalConfig.INTERACTION_DISTANCE.get(), viewer.getAttributeValue(ForgeMod.ENTITY_REACH.get())), 2) && viewer.hasLineOfSight(subject));
     }
     public static void openBody(ServerPlayer viewer, ServerPlayer subject) {
@@ -315,6 +347,9 @@ public final class RevivalManager {
         cancelTreatment(viewer, "Treatment canceled"); RevivalNetwork.closeBody(viewer);
     }
     public static List<Region> treatmentOrder() { return TREATMENT_ORDER; }
+    public static double treatmentSeconds(ServerPlayer healer) {
+        return state(healer).treatmentSeconds(now(healer), RevivalConfig.tuning());
+    }
     public static boolean isTreating(ServerPlayer healer, ServerPlayer subject) {
         Treatment treatment = TREATMENTS.get(healer.getUUID());
         return treatment != null && treatment.subject.equals(subject.getUUID());
@@ -353,6 +388,7 @@ public final class RevivalManager {
     }
     private static void interruptParticipant(ServerPlayer p, String reason) {
         for (Treatment treatment : List.copyOf(TREATMENTS.values())) {
+            if (!currentTreatment(treatment)) continue;
             if (treatment.healer.equals(p.getUUID()) || treatment.subject.equals(p.getUUID())) {
                 ServerPlayer healer = p.server.getPlayerList().getPlayer(treatment.healer);
                 if (healer != null) cancelTreatment(healer, reason);
@@ -370,6 +406,7 @@ public final class RevivalManager {
             .thenComparingLong(Maim::tick).thenComparingLong(Maim::id)).orElse(null);
     }
     private static void tickTreatment(MinecraftServer server, Treatment treatment) {
+        if (!currentTreatment(treatment)) return;
         ServerPlayer healer = server.getPlayerList().getPlayer(treatment.healer), subject = server.getPlayerList().getPlayer(treatment.subject);
         if (healer == null) {
             TREATMENTS.remove(treatment.healer);
@@ -380,27 +417,43 @@ public final class RevivalManager {
             return;
         }
         if (!validTreatmentTarget(healer, subject) || !RevivalNetwork.isViewing(healer, subject)) { cancelTreatment(healer, "Treatment interrupted: target out of reach"); return; }
-        boolean stillPresent = state(subject).activeMaims().stream().anyMatch(m -> m.id() == treatment.maimId);
+        boolean stillPresent = state(subject).activeMaims().stream().anyMatch(m -> m.id() == treatment.maimId
+                && m.region() == treatment.region && m.type() == treatment.type);
         if (!stillPresent) {
             Maim next = nextMaim(healer, subject);
             if (next == null) { cancelTreatment(healer, "Treatment complete"); return; }
             treatment.select(next);
         }
-        treatment.progress += 1 / (20 * snapshot(healer).treatmentSeconds());
+        treatment.progress += 1 / (20 * treatmentSeconds(healer));
         if (treatment.progress < 1) {
             if (healer.tickCount % 2 == 0) RevivalNetwork.treatmentStatus(healer, subject, (float) treatment.progress, "Applying treatment");
             return;
         }
-        TreatmentRecord record = state(subject).cureOldest(treatment.region, treatment.type, HANDS_ON_CARE, now(subject)).orElseThrow();
+        if (!currentTreatment(treatment)) return;
+        var cured = state(subject).cureExact(treatment.maimId, treatment.region, treatment.type, HANDS_ON_CARE, now(subject));
+        if (cured.isEmpty()) {
+            // Another handler may already have removed this injury. Retarget from
+            // zero progress on the next tick instead of curing a different injury.
+            treatment.progress = 0;
+            return;
+        }
+        TreatmentRecord record = cured.get();
         LifeRecords.add(subject, LifeMetric.INJURIES_TREATED, 1);
         save(subject); refresh(subject);
         observeTreatment(subject, "treatment.cure", "committed", "injury_removed", treatment, record);
         subject.level().playSound(null, subject, SoundEvents.ARMOR_EQUIP_LEATHER, SoundSource.PLAYERS, .65f, .85f);
         MinecraftForge.EVENT_BUS.post(new InjuryEvent.Treated(subject, snapshot(subject), healer, record));
+        if (!currentTreatment(treatment)) return;
+        if (!validTreatmentTarget(healer, subject) || !RevivalNetwork.isViewing(healer, subject)) {
+            cancelTreatment(healer, "Treatment interrupted: target unavailable");
+            return;
+        }
         Maim next = nextMaim(healer, subject);
         if (next == null) cancelTreatment(healer, "Treatment complete");
         else { treatment.select(next); RevivalNetwork.treatmentStatus(healer, subject, 0, "Continuing treatment"); }
     }
+    private static boolean currentTreatment(Treatment treatment) { return TREATMENTS.get(treatment.healer) == treatment; }
+
     private static void observeTreatment(ServerPlayer player, String event, String result, String reason,
             Treatment treatment, TreatmentRecord committed) {
         var log = com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.LOG;
@@ -426,6 +479,7 @@ public final class RevivalManager {
         boolean failedProc = PENDING_ROLLED_MAIMS.containsKey(p);
         p.getPersistentData().put(RECAP, saved);
         p.getPersistentData().putBoolean(FINALIZED, true);
+        RevivalNetwork.closeSubject(p);
         interruptParticipant(p, "Treatment interrupted: life ended");
         state(p).clear(); p.getPersistentData().remove(BodyState.ROOT_TAG);
         DIRTY.remove(p); TERMINATING.remove(p); PENDING_ROLLED_MAIMS.remove(p); CATASTROPHIC_HEALTH.remove(p);
@@ -485,7 +539,9 @@ public final class RevivalManager {
     public static void login(ServerPlayer p) { LifeRecords.login(p); refresh(p); if (isFinalized(p)) sendRecap(p); }
     public static void logout(ServerPlayer p) {
         LifeRecords.logout(p);
-        interruptParticipant(p, "Treatment interrupted: player disconnected"); RevivalNetwork.closeBody(p);
+        RevivalNetwork.closeBody(p);
+        RevivalNetwork.closeSubject(p);
+        interruptParticipant(p, "Treatment interrupted: player disconnected");
         if (!isFinalized(p)) save(p);
         STATES.remove(p); DIRTY.remove(p); TERMINATING.remove(p); PENDING_ROLLED_MAIMS.remove(p); CATASTROPHIC_HEALTH.remove(p);
     }
