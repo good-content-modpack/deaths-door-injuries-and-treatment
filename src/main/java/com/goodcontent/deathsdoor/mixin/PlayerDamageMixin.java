@@ -1,6 +1,8 @@
 package com.goodcontent.deathsdoor.mixin;
 
 import com.goodcontent.deathsdoor.RevivalManager;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.goodcontent.deathsdoor.DamageLedger;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
@@ -28,10 +30,11 @@ public abstract class PlayerDamageMixin {
         return admitted;
     }
 
-    @Redirect(method = "actuallyHurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V"))
-    private void revival$paidAbsorption(Player player, float amount) {
+    // Observe the composed write: Spices can intentionally suppress it for consumption damage.
+    @WrapOperation(method = "actuallyHurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V"))
+    private void revival$paidAbsorption(Player player, float amount, Operation<Void> original) {
         float before = player.getAbsorptionAmount();
-        player.setAbsorptionAmount(amount);
+        original.call(player, amount);
         if (player instanceof ServerPlayer serverPlayer)
             DamageLedger.absorptionWritten(serverPlayer, before, player.getAbsorptionAmount());
     }
