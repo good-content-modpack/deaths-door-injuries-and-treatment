@@ -11,6 +11,7 @@
     "LivingHealthMixin",
     "ServerDeathMixin",
     "LifeNativePlayerMixin",
+    "LifeNativeCakeMixin",
     "LifeNativeServerPlayerMixin",
     "LifeNativeStatsMixin",
     "LifePlacementMixin",

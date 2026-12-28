@@ -71,14 +71,17 @@ public final class MendUi {
             }
         return result;
     }
-    public static int maxScroll(BodyView body, int height) {
-        return Math.max(0, entries(body).size() * 24 - height);
-    }
+    public static int maxScroll(BodyView body, int height) { return maxScroll(entries(body), height); }
+    static int maxScroll(List<Entry> entries, int height) { return Math.max(0, entries.size() * 24 - height); }
     public static void renderList(GuiGraphics graphics, Font font, BodyView body,
             int x, int y, int width, int height, int scroll) {
+        renderList(graphics, font, entries(body), x, y, width, height, scroll);
+    }
+    static void renderList(GuiGraphics graphics, Font font, List<Entry> entries,
+            int x, int y, int width, int height, int scroll) {
+        if (width < 8 || height <= 0) return;
         refreshTheme();
         graphics.enableScissor(x, y, x + width, y + height);
-        List<Entry> entries = entries(body);
         if (entries.isEmpty()) graphics.drawString(font, "No maims", x + 3, y + 8, GREEN, false);
         for (int i = 0; i < entries.size(); i++) {
             int row = y + i * 24 - scroll;
@@ -87,14 +90,17 @@ public final class MendUi {
             graphics.fill(x, row, x + width - 2, row + 22, i % 2 == 0
                 ? BetterUiTheme.color(0xFFF9EFD7, 0xFF263A30) : BetterUiTheme.color(0xFFE7D7B6, 0xFF2D4237));
             String region = BodyView.label(entry.region);
-            String type = BodyView.label(entry.type) + "×" + entry.count;
+            String type = BodyView.label(entry.type), count = "×" + entry.count;
             graphics.drawString(font, font.plainSubstrByWidth(region, width - 8),
                     x + 3, row + 2, INK, false);
-            graphics.drawString(font, font.plainSubstrByWidth(type, width - 8),
+            int countWidth = font.width(count), countX = x + width - 5 - countWidth;
+            graphics.drawString(font, font.plainSubstrByWidth(type, injuryLabelBudget(width, countWidth)),
                     x + 3, row + 12, RED, false);
+            graphics.drawString(font, count, countX, row + 12, RED, false);
         }
         graphics.disableScissor();
     }
+    static int injuryLabelBudget(int width, int countWidth) { return Math.max(0, width - 11 - countWidth); }
     public static void toggle(BodyView body) {
         if (!presentation(body).enabled()) return;
         int action = body.treatmentActive() ? BodyActionPacket.CANCEL_TREATMENT : BodyActionPacket.START_TREATMENT;
@@ -107,8 +113,10 @@ public final class MendUi {
     public static void clear() { FEEDBACK.clear(); }
     public static void progress(GuiGraphics graphics, Font font, BodyView body,
             int x, int y, int width) {
+        progress(graphics, font, presentation(body), x, y, width);
+    }
+    static void progress(GuiGraphics graphics, Font font, Presentation view, int x, int y, int width) {
         refreshTheme();
-        Presentation view = presentation(body);
         graphics.drawString(font, font.plainSubstrByWidth(view.detail(), width), x, y, MUTED, false);
         graphics.drawString(font, font.plainSubstrByWidth(view.status(), width), x, y + 10, MUTED, false);
         if (view.active()) {

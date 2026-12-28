@@ -46,6 +46,10 @@ public final class LifeVisualClient {
             return;
         }
         if (scene < 0 && ++readyTicks >= 40) {
+            try { DeathPresentationObservation.lifeReviewSession(); }
+            catch (AssertionError missingAccessor) {
+                throw new IllegalStateException("Life review requires the packaged heart-review support mixin configuration; life.review.root alone is not a supported launch", missingAccessor);
+            }
             InjuryClientConfig.REDUCED_MOTION.set(Boolean.getBoolean("life.review.reduced"));
             InjuryClientConfig.SOUND.set(false);
             next();
@@ -65,7 +69,14 @@ public final class LifeVisualClient {
     }
     private static void next() throws Exception {
         scene++; frame = 0; observed = null; detailsPrepared = false;
-        Files.writeString(root().resolve("life-scene.request"), SCENES.get(scene));
+        Path target = root().resolve("life-scene.request");
+        Path temporary = Files.createTempFile(target.getParent(), "life-scene-", ".tmp");
+        try {
+            Files.writeString(temporary, SCENES.get(scene));
+            Files.move(temporary, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void render(TickEvent.RenderTickEvent event) throws Exception {

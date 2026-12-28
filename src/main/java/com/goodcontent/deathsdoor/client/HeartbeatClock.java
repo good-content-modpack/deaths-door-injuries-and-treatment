@@ -4,8 +4,9 @@ package com.goodcontent.deathsdoor.client;
 public final class HeartbeatClock {
     private int remaining, beats;
     public void sync(boolean atDoor, int remainingTicks) {
-        remaining = atDoor ? Math.max(0, Math.min(600, remainingTicks)) : 0;
-        if (remaining == 0) beats = 0;
+        int next = atDoor ? Math.max(0, Math.min(600, remainingTicks)) : 0;
+        if (remaining == 0 || next == 0) beats = 0;
+        remaining = next;
     }
     public boolean tick(boolean soundEnabled, int cadence) {
         if (remaining <= 0) { beats = 0; return false; }

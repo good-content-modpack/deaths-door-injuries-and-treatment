@@ -89,8 +89,8 @@ public final class BodyState {
             .findFirst().map(maim -> cure(maim, itemId, now));
     }
     private TreatmentRecord cure(Maim maim, String itemId, long now) {
-        activeMaims.remove(maim);
         var record = new TreatmentRecord(maim.id(), maim.region(), maim.type(), itemId, now);
+        activeMaims.remove(maim);
         treatmentHistory.add(record);
         historySnapshot = null;
         return record;
@@ -111,6 +111,9 @@ public final class BodyState {
     public void addTrauma(long now, BodyTuning tuning) {
         expireTrauma(now);
         traumaExpiries.add(now + tuning.traumaLifetimeTicks());
+    }
+    public double armReduction(long now, BodyTuning tuning) {
+        return BodyRules.armReduction(count(Region.LEFT_ARM) + count(Region.RIGHT_ARM), traumaCount(now), tuning);
     }
     public int traumaCount(long now) { return (int) traumaExpiries.stream().filter(expiry -> expiry > now).count(); }
     public boolean expireTrauma(long now) { return traumaExpiries.removeIf(expiry -> expiry <= now); }
@@ -183,7 +186,11 @@ public final class BodyState {
             try {
                 Region region = Region.valueOf(entry.getString("region"));
                 MaimType type = MaimType.valueOf(entry.getString("type"));
-                state.treatmentHistory.add(new TreatmentRecord(ids.claim(entry), region, type, entry.getString("itemId"), entry.getLong("tick")));
+                String item = entry.getString("itemId");
+                // Repair duplicate positive IDs as before; don't invent a completed treatment
+                // from a row that never recorded its maim or medicine.
+                if (!entry.contains("id", Tag.TAG_LONG) || entry.getLong("id") <= 0 || item.isBlank()) continue;
+                state.treatmentHistory.add(new TreatmentRecord(ids.claim(entry), region, type, item, entry.getLong("tick")));
             } catch (IllegalArgumentException ignored) { /* Other readable history survives unknown future entries. */ }
         }
         long savedNext = tag.getLong("nextMaimId");

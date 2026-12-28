@@ -25,19 +25,36 @@ public final class InjuryVisualReview {
  private static final boolean HELPER=Boolean.getBoolean("injury.review.helper");
  private static final boolean MULTIPLAYER="1".equals(System.getenv("INJURY_REVIEW_MULTIPLAYER"));
  private static int pendingScale=-1;
- private static boolean starting,ready,capturing,published;private static int ticks,index=-1;private static final List<Frame> FRAMES=new ArrayList<>();
+ private static boolean starting,ready,capturing,published,helperJoined;private static int ticks,index=-1,helperWait; private static final List<Frame> FRAMES=new ArrayList<>();
  @SubscribeEvent public static void tick(TickEvent.ClientTickEvent event) throws Exception {
   if(System.getProperty("injury.review.hearts")!=null || System.getProperty("life.review.root")!=null)return;
   if(event.phase!=TickEvent.Phase.END)return;var mc=Minecraft.getInstance();
+  if("1".equals(System.getenv("MAIM_REVIEW_MATRIX"))&&!MANUAL)
+   throw new IllegalStateException("MAIM_REVIEW_MATRIX requires INJURY_REVIEW_MANUAL=1");
+  Path queue=mc.gameDirectory.toPath().resolve("review.commands");
+  if(!HELPER&&Files.isRegularFile(queue)&&Files.readAllLines(queue).contains("stop")){
+   Files.deleteIfExists(queue);mc.stop();return;
+  }
   if(pendingScale>=0){mc.options.guiScale().set(pendingScale);mc.resizeDisplay();pendingScale=-1;System.out.println("INJURY_REVIEW_VIEWPORT "+mc.getWindow().getWidth()+"x"+mc.getWindow().getHeight()+" gui="+mc.getWindow().getGuiScaledWidth()+"x"+mc.getWindow().getGuiScaledHeight());}
-  if(!starting&&(mc.screen instanceof TitleScreen || mc.screen instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen)&&mc.getOverlay()==null){starting=true;mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);mc.options.pauseOnLostFocus=false;if(HELPER){net.minecraft.client.gui.screens.ConnectScreen.startConnecting(new TitleScreen(),mc,new net.minecraft.client.multiplayer.resolver.ServerAddress("localhost",56694),new net.minecraft.client.multiplayer.ServerData("Injury review","localhost:56694",false),false);return;}mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);mc.options.pauseOnLostFocus=false;mc.options.renderDistance().set(2);mc.options.simulationDistance().set(5);
+  if(!starting&&(mc.screen instanceof TitleScreen || mc.screen instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen)&&mc.getOverlay()==null){starting=true;mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);mc.options.pauseOnLostFocus=false;if(HELPER){net.minecraft.client.gui.screens.ConnectScreen.startConnecting(new TitleScreen(),mc,new net.minecraft.client.multiplayer.resolver.ServerAddress("127.0.0.1",56694),new net.minecraft.client.multiplayer.ServerData("Injury review","127.0.0.1:56694",false),false);return;}mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);mc.options.pauseOnLostFocus=false;mc.options.renderDistance().set(2);mc.options.simulationDistance().set(5);
    mc.createWorldOpenFlows().createFreshLevel("injury-review-"+System.currentTimeMillis(),new LevelSettings("Injury review",GameType.SURVIVAL,false,Difficulty.PEACEFUL,true,new GameRules(),WorldDataConfiguration.DEFAULT),new WorldOptions(245,false,false),registries->registries.registryOrThrow(net.minecraft.core.registries.Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions());return;}
   if(HELPER){Path stop=mc.gameDirectory.toPath().resolve("review.stop");if(Files.exists(stop)){Files.delete(stop);mc.stop();}return;}
   if(mc.player==null||mc.getSingleplayerServer()==null)return;
-  if(MULTIPLAYER&&!published){mc.getSingleplayerServer().setUsesAuthentication(false);published=mc.getSingleplayerServer().publishServer(GameType.SURVIVAL,true,56694);System.out.println("INJURY_REVIEW_WAITING_HELPER port=56694");}
-  if(MULTIPLAYER&&mc.getSingleplayerServer().getPlayerList().getPlayerByName("InjuryHelper")==null)return;
+  if(MULTIPLAYER&&!published){
+   if(!((Object) mc.getSingleplayerServer() instanceof LocalReviewPublisher publisher)
+       || !publisher.deathsdoor$publishReviewOnLoopback(56694)) throw new IllegalStateException("Cannot open authenticated display's loopback-only review game");
+   published=true;System.out.println("INJURY_REVIEW_WAITING_HELPER loopback port=56694");
+  }
+  if(MULTIPLAYER){
+   if(mc.getSingleplayerServer().getPlayerList().getPlayerByName("InjuryHelper")==null){
+    if(helperJoined||++helperWait>=600)throw new IllegalStateException(helperJoined
+        ? "Injury review helper disconnected" : "Injury review helper did not join within 600 client ticks");
+    return;
+   }
+   helperJoined=true;
+  }
   if(!ready){if(++ticks<30)return;ready=true;ticks=0;prepare();command("gamerule doDaylightCycle false");command("gamerule naturalRegeneration false");command("gamerule doMobSpawning false");command("gamerule announceAdvancements false");command("time set noon");command("gamerule sendCommandFeedback false");if(MULTIPLAYER)command("execute at @a run tp InjuryHelper ~2 ~ ~");if(!MANUAL)next();else { if (!"1".equals(System.getenv("MAIM_REVIEW_MATRIX"))) viewport(1280,960,4);System.out.println("INJURY_REVIEW_MANUAL_READY"); }return;}
-  Path queue=mc.gameDirectory.toPath().resolve("review.commands");if(Files.isRegularFile(queue)){var commands=Files.readAllLines(queue);Files.delete(queue);for(String line:commands){if(line.equals("stop")){mc.stop();return;}if(line.startsWith("viewport ")){var dimensions=line.split(" ");viewport(Integer.parseInt(dimensions[1]),Integer.parseInt(dimensions[2]),Integer.parseInt(dimensions[3]));continue;}if(!line.isBlank())command(line);}}
+  if(Files.isRegularFile(queue)){var commands=Files.readAllLines(queue);Files.delete(queue);for(String line:commands){if(line.equals("stop")){mc.stop();return;}if(line.startsWith("viewport ")){var dimensions=line.split(" ");viewport(Integer.parseInt(dimensions[1]),Integer.parseInt(dimensions[2]),Integer.parseInt(dimensions[3]));continue;}if(!line.isBlank())command(line);}}
   if(MANUAL)return;
   if(index>=FRAMES.size())return;
   if(ticks==FRAMES.get(index).delay-3)mc.gui.getChat().clearMessages(false);

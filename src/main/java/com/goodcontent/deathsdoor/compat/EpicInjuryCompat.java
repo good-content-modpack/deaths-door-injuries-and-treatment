@@ -32,8 +32,10 @@ public final class EpicInjuryCompat {
     }
     private static final class Client {
         static double factor(Player player) {
+            if (net.minecraft.client.Minecraft.getInstance().player != player)
+                return com.goodcontent.deathsdoor.client.ClientRevivalState.trackedArmFactor(player.getUUID());
             return com.goodcontent.deathsdoor.client.ClientRevivalState.get(player.getUUID())
-                .map(body -> 1 - body.region(Region.LEFT_ARM).reduction()).orElse(1.);
+                    .map(body -> 1 - body.region(Region.LEFT_ARM).reduction()).orElse(1.);
         }
     }
 }

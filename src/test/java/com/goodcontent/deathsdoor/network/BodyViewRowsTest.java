@@ -7,6 +7,18 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BodyViewRowsTest {
+    @Test void reusesAggregatedRowsAcrossCountdownSnapshotsButNotMutation() {
+        var subject = java.util.UUID.randomUUID();
+        var state = new BodyState();
+        state.addMaim(Region.LEFT_ARM, MaimType.CRACKED, 0);
+        var cache = new BodyViewRows.Cache();
+        var rows = cache.get(BodySnapshot.of(subject, 20, 20, state, 0));
+        assertSame(rows, cache.get(BodySnapshot.of(subject, 18, 20, state, 50)));
+        state.cureOldest(Region.LEFT_ARM, MaimType.CRACKED, "test", 51);
+        var cured = cache.get(BodySnapshot.of(subject, 18, 20, state, 51));
+        assertNotSame(rows, cured);
+        assertEquals(1, cured.get(Region.LEFT_ARM.ordinal()).treated());
+    }
     @Test void largeHistoryAndActiveCountsKeepTheirRegionAndKindWithoutMutatingPublishedRows() {
         var state = new BodyState();
         for (int i = 0; i < 500; i++) {

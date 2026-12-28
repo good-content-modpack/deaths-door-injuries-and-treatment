@@ -5,7 +5,10 @@ import com.goodcontent.deathsdoor.network.LastBodiesPacket;
 import com.mojang.math.Axis;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelLayers;
@@ -13,8 +16,9 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import java.util.SplittableRandom;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraftforge.api.distmarker.Dist;
@@ -27,15 +31,23 @@ import net.minecraftforge.fml.common.Mod;
 @Mod.EventBusSubscriber(modid = RevivalMod.MOD_ID, value = Dist.CLIENT)
 public final class LastBodyRenderer {
     private static final float PLAYER_SCALE = .9375f; // PlayerRenderer.scale in 1.20.1
-    private static PlayerModel<AbstractClientPlayer> wide, slim, posed;
-    private static GlobalPos posedAt;
+    private static PlayerModel<AbstractClientPlayer> wide, slim;
+    private static PoseAngles widePose, slimPose;
+    private static final SitePoses SITE_POSES = new SitePoses();
     private static List<LastBodiesPacket.Body> remote = List.of();
     private LastBodyRenderer() {}
 
-    public static void accept(LastBodiesPacket packet) { remote = packet.bodies(); }
+    public static void accept(LastBodiesPacket packet) {
+        remote = packet.bodies();
+        SITE_POSES.remote(remote.stream().map(body -> new Site(body.dimension(), body.pos()))
+                .collect(java.util.stream.Collectors.toSet()));
+    }
 
     @SubscribeEvent
-    public static void logout(ClientPlayerNetworkEvent.LoggingOut event) { remote = List.of(); }
+    public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
+        remote = List.of(); SITE_POSES.remote(Set.of()); SITE_POSES.local(null);
+        widePose = slimPose = null;
+    }
 
     @SubscribeEvent
     public static void render(RenderLevelStageEvent event) {
@@ -45,6 +57,7 @@ public final class LastBodyRenderer {
         var level = mc.level;
         if (player == null || level == null || !player.isAlive()) return;
         var death = player.getLastDeathLocation().orElse(null);
+        SITE_POSES.local(death == null ? null : Site.from(death));
         if (death != null) draw(event, death, player.getModelName(), player.getSkinTextureLocation(), LastBodiesPacket.layers(player));
         for (var body : remote) {
             if (!level.dimension().location().equals(body.dimension())) continue;
@@ -64,13 +77,15 @@ public final class LastBodyRenderer {
 
         // The saved position is the feet block, which can itself contain a slab or snow.
         var shape = level.getBlockState(pos).getCollisionShape(level, pos);
-        double floor = pos.getY() + (shape.isEmpty() ? 0 : shape.max(Direction.Axis.Y));
-        var model = "slim".equals(modelName) ? slim : wide;
+        double floor = pos.getY() + supportHeight(shape, .5, .5);
+        boolean narrowModel = "slim".equals(modelName);
+        var model = narrowModel ? slim : wide;
         if (model == null) return;
-        if (posed != model || !death.equals(posedAt)) {
-            poseBody(model, pos.asLong() ^ death.dimension().location().hashCode());
-            posed = model;
-            posedAt = death;
+        var angles = SITE_POSES.angles(Site.from(death));
+        if ((narrowModel ? slimPose : widePose) != angles) {
+            applyPose(model, angles);
+            if (narrowModel) slimPose = angles;
+            else widePose = angles;
         }
         model.hat.visible = (layers & PlayerModelPart.HAT.getMask()) != 0;
         model.jacket.visible = (layers & PlayerModelPart.JACKET.getMask()) != 0;
@@ -106,22 +121,52 @@ public final class LastBodyRenderer {
             var models = event.getEntityModels();
             wide = new PlayerModel<>(models.bakeLayer(ModelLayers.PLAYER), false);
             slim = new PlayerModel<>(models.bakeLayer(ModelLayers.PLAYER_SLIM), true);
-            posed = null;
-            posedAt = null;
+            widePose = slimPose = null;
         }
     }
 
+    static double supportHeight(VoxelShape shape, double x, double z) {
+        double[] top = {0};
+        shape.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) -> {
+            if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) top[0] = Math.max(top[0], maxY);
+        });
+        return top[0];
+    }
+
+    record PoseAngles(float head, float rightArm, float leftArm, float rightLeg, float leftLeg) {
+        static PoseAngles fromSeed(long seed) {
+            var random = new SplittableRandom(seed);
+            return new PoseAngles(random.nextFloat(-.24f, .24f), random.nextFloat(.12f, .62f), -random.nextFloat(.12f, .62f),
+                    random.nextFloat(.04f, .23f), -random.nextFloat(.04f, .23f));
+        }
+    }
+
+    record Site(ResourceLocation dimension, BlockPos pos) {
+        static Site from(GlobalPos p) { return new Site(p.dimension().location(), p.pos()); }
+    }
+
+    static final class SitePoses {
+        private final java.util.Map<Site, PoseAngles> cache = new HashMap<>();
+        private Set<Site> remote = Set.of();
+        private Site local;
+        void remote(Set<Site> sites) { remote = Set.copyOf(sites); prune(); }
+        void local(Site site) { if (!Objects.equals(local, site)) { local = site; prune(); } }
+        PoseAngles angles(Site site) {
+            return cache.computeIfAbsent(site, pos -> PoseAngles.fromSeed(pos.pos().asLong() ^ pos.dimension().hashCode()));
+        }
+        private void prune() { cache.keySet().removeIf(pos -> !pos.equals(local) && !remote.contains(pos)); }
+    }
+
     // A separate, unanimated model: no live-player pose, equipment, nameplate or render layers.
-    static void poseBody(PlayerModel<?> body, long seed) {
-        // Recreate the same relaxed pose after reconnecting, without saving any angles.
-        var random = new SplittableRandom(seed);
+    static void poseBody(PlayerModel<?> body, long seed) { applyPose(body, PoseAngles.fromSeed(seed)); }
+    private static void applyPose(PlayerModel<?> body, PoseAngles angles) {
         body.young = false; // No LivingEntityRenderer to override EntityModel's child default.
         body.head.z = -3;
-        body.head.yRot = random.nextFloat(-.24f, .24f);
-        body.rightArm.zRot = random.nextFloat(.12f, .62f);
-        body.leftArm.zRot = -random.nextFloat(.12f, .62f);
-        body.rightLeg.zRot = random.nextFloat(.04f, .23f);
-        body.leftLeg.zRot = -random.nextFloat(.04f, .23f);
+        body.head.yRot = angles.head();
+        body.rightArm.zRot = angles.rightArm();
+        body.leftArm.zRot = angles.leftArm();
+        body.rightLeg.zRot = angles.rightLeg();
+        body.leftLeg.zRot = angles.leftLeg();
         body.hat.copyFrom(body.head);
         body.jacket.copyFrom(body.body);
         body.rightSleeve.copyFrom(body.rightArm);

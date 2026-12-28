@@ -36,7 +36,7 @@ public final class DeathRecapOverlay {
     private static Screen hintScreen;
     private static int hintHeight, scroll, causeLines = 1;
     private static Button detailsButton, scoutButton, nativeRespawn;
-    private static boolean respawnReadyBeforePending;
+    private static final RespawnReadiness RESPAWN = new RespawnReadiness();
     private static ScoutDeathAction scoutAction;
     private static LifeRecap frozen;
     private DeathRecapOverlay() {}
@@ -89,24 +89,27 @@ public final class DeathRecapOverlay {
     public static void reset() {
         SESSION.clear(); frozen = null; hintScreen = null; hintHeight = 0;
         scroll = 0; causeLines = 1; detailsButton = null; scoutButton = null; nativeRespawn = null;
-        respawnReadyBeforePending = false;
+        RESPAWN.clear();
     }
 
     @SubscribeEvent
     public static void init(ScreenEvent.Init.Post event) {
         if (!(event.getScreen() instanceof DeathScreen screen)) return;
+        SESSION.initialize(screen);
         // Reinitialization restores native widgets, but must not restart the death episode clock.
         var nativeButtons = event.getListenersList().stream().filter(Button.class::isInstance).map(Button.class::cast).toList();
         var respawnLabel = Component.translatable("deathScreen.respawn").getString();
+        var spectateLabel = Component.translatable("deathScreen.spectate").getString();
         var titleLabel = Component.translatable("deathScreen.titleScreen").getString();
         var respawn = nativeButtons.stream().filter(b -> b.getMessage().getString().equals(respawnLabel)).findFirst();
+        var primary = respawn.or(() -> nativeButtons.stream().filter(b -> b.getMessage().getString().equals(spectateLabel)).findFirst());
         var title = nativeButtons.stream().filter(b -> b.getMessage().getString().equals(titleLabel)).findFirst();
-        nativeRespawn = respawn.orElse(null);
-        if (respawn.isPresent() && title.isPresent() && respawn.get() != title.get()) {
+        nativeRespawn = respawn.orElse(null); // Scout never owns native Hardcore Spectate.
+        if (primary.isPresent() && title.isPresent() && primary.get() != title.get()) {
             int width = Math.max(1, Math.min(200, (screen.width - 30) / 2));
-            respawn.get().setWidth(width); respawn.get().setX(screen.width / 2 - width - 3);
+            primary.get().setWidth(width); primary.get().setX(screen.width / 2 - width - 3);
             title.get().setWidth(width); title.get().setX(screen.width / 2 + 3);
-            respawn.get().setY(Math.max(0, screen.height - 32));
+            primary.get().setY(Math.max(0, screen.height - 32));
             title.get().setY(Math.max(0, screen.height - 32));
         }
         var l = layout(screen);
@@ -126,7 +129,7 @@ public final class DeathRecapOverlay {
     }
     @SubscribeEvent
     public static void close(ScreenEvent.Closing event) {
-        if (SESSION.owns(event.getScreen())) {
+        if (SESSION.ownsWidgets(event.getScreen())) {
             if (scoutAction != null && event.getScreen() instanceof DeathScreen screen) scoutAction.close(screen);
             reset();
         }
@@ -178,15 +181,8 @@ public final class DeathRecapOverlay {
             scoutButton.setX(screen.width / 2 + (l.stackedActions() ? -78 : -20));
             scoutButton.setY(l.scoutY());
         }
-        if (nativeRespawn != null) {
-            if (state.pending()) {
-                respawnReadyBeforePending |= nativeRespawn.active;
-                nativeRespawn.active = false;
-            } else if (respawnReadyBeforePending) {
-                nativeRespawn.active = true;
-                respawnReadyBeforePending = false;
-            }
-        }
+        if (nativeRespawn != null) nativeRespawn.active = RESPAWN.update(nativeRespawn, nativeRespawn.active, state.pending());
+        else RESPAWN.clear();
     }
     @SubscribeEvent(priority = EventPriority.LOW)
     public static void render(ScreenEvent.Render.Post event) {
@@ -424,6 +420,8 @@ public final class DeathRecapOverlay {
                     && event.getMouseY() >= y && event.getMouseY() < y + h;
             g.fill(x, y, x + w, y + h, !button.active ? 0xFF22362D : hover ? 0xFF547B61 : 0xFF314F3E);
             g.fill(x, y, x + w, y + 1, GOLD);
+            if (button.isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard())
+                g.renderOutline(x, y, w, h, INK);
             g.drawString(font, button.getMessage(), x + (w - font.width(button.getMessage())) / 2,
                     y + (h - font.lineHeight) / 2, button.active ? INK : MUTED, false);
         }

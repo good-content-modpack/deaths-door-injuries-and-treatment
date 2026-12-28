@@ -11,6 +11,20 @@ import java.util.List;
 final class BodyViewRows {
     private BodyViewRows() {}
 
+    static final class Cache {
+        private BodySnapshot previous;
+        private List<BodyView.RegionView> rows;
+        List<BodyView.RegionView> get(BodySnapshot snapshot) {
+            if (previous == null || previous.treatmentHistory() != snapshot.treatmentHistory()
+                    || !previous.activeMaims().equals(snapshot.activeMaims())
+                    || previous.traumaCount() != snapshot.traumaCount() || !previous.tuning().equals(snapshot.tuning())) {
+                rows = from(snapshot);
+                previous = snapshot;
+            }
+            return rows;
+        }
+    }
+
     static List<BodyView.RegionView> from(BodySnapshot snapshot) {
         Region[] regions = Region.values();
         MaimType[] kinds = MaimType.values();

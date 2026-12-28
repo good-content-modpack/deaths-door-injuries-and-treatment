@@ -9,16 +9,42 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
 import zipfile
-from review_hearts import ROOT, source_identity, stop, enable_subreaper, reap_owned_children
+from review_hearts import ROOT, provider_paths, source_identity, stop, enable_subreaper, reap_owned_children
+from review_display import make_authority, xvfb_command, wait_unix_display
 
 FORGE = '1.20.1-47.4.22'
-PREPARATION_DEADLINE = float('inf')
+
+
+def preparation_timeout(_signal=None, _frame=None):
+    raise TimeoutError('Production preparation exceeded its wall-clock deadline')
+
+
+def prepare_with_deadline(install, control, seconds=900, operation=None):
+    if operation is None:
+        operation = prepare
+    deadline = time.monotonic() + seconds
+    old_handler = signal.signal(signal.SIGALRM, preparation_timeout)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        prepared = operation(install, control)
+        if time.monotonic() >= deadline:
+            preparation_timeout()
+        return prepared
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_handler)
+
+
+def installer_checksum(payload):
+    tokens = payload.decode('ascii', errors='replace').split()
+    if not tokens or not re.fullmatch('[a-f0-9]{40}', tokens[0]):
+        raise RuntimeError('Invalid Forge installer checksum')
+    return tokens[0]
 
 
 def request(url):
@@ -27,7 +53,6 @@ def request(url):
 
 
 def fetch(url, path, sha1=None):
-    if time.monotonic() >= PREPARATION_DEADLINE: raise RuntimeError('Production preparation exceeded fifteen minutes')
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file() and sha1 and hashlib.sha1(path.read_bytes()).hexdigest() == sha1:
         return
@@ -53,7 +78,8 @@ def allowed(rules):
 
 
 def prepare(install, control):
-    manifest = json.loads(request('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json').read())
+    with request('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json') as response:
+        manifest = json.loads(response.read())
     entry = next(v for v in manifest['versions'] if v['id'] == '1.20.1')
     vanilla_path = install / 'versions/1.20.1/1.20.1.json'
     fetch(entry['url'], vanilla_path, entry['sha1'])
@@ -62,9 +88,8 @@ def prepare(install, control):
     fetch(client['url'], vanilla_path.with_suffix('.jar'), client['sha1'])
     (install / 'launcher_profiles.json').write_text('{"profiles":{}}')
     url = f'https://maven.minecraftforge.net/net/minecraftforge/forge/{FORGE}/forge-{FORGE}-installer.jar'
-    checksum = request(url + '.sha1').read().decode().strip().split()[0]
-    if not re.fullmatch('[a-f0-9]{40}', checksum):
-        raise RuntimeError('Invalid Forge installer checksum')
+    with request(url + '.sha1') as response:
+        checksum = installer_checksum(response.read())
     installer = control / 'forge-installer.jar'
     fetch(url, installer, checksum)
     with (control / 'install.log').open('w') as log:
@@ -140,7 +165,6 @@ def new_attempt(control, profile):
 
 
 def main():
-    global PREPARATION_DEADLINE
     enable_subreaper()
     signal.signal(signal.SIGTERM, lambda signum, frame: (_ for _ in ()).throw(KeyboardInterrupt()))
     parser = argparse.ArgumentParser(description=__doc__)
@@ -154,8 +178,7 @@ def main():
     print('PRODUCTION_HEART_ATTEMPT', attempt, flush=True)
     inputs = [ROOT / 'build/libs/deaths-door-injuries-and-treatment-1.0.0.jar',
               ROOT / 'build/heart-review-control/deaths-door-injuries-and-treatment-heart-review-support.jar']
-    inputs += [ROOT.parent / repo / 'build/libs' / (repo + '-1.0.0.jar')
-               for repo in ('auto-fading-survival-hud', 'hud-notification-library')]
+    inputs += provider_paths(ROOT, os.environ.get('BC_CUSTOM_MOD_JAR_DIR'))
     def identity():
         return hashlib.sha256((source_identity() + ''.join(hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs)).encode()).hexdigest()
     original = identity()
@@ -172,9 +195,8 @@ def main():
             except BlockingIOError:
                 if time.monotonic() > deadline: raise RuntimeError('Production preparation lock wait exceeded twenty minutes')
                 time.sleep(2)
-        PREPARATION_DEADLINE = time.monotonic() + 900
         install = control / 'stock-forge'; install.mkdir(exist_ok=True)
-        vanilla, forge, assets, natives, paths = prepare(install, control)
+        vanilla, forge, assets, natives, paths = prepare_with_deadline(install, control)
         variables = dict(natives_directory=natives, launcher_name='DeathDoorProductionReview', launcher_version='1',
             classpath=os.pathsep.join(paths), library_directory=install / 'libraries', classpath_separator=os.pathsep,
             auth_player_name='HeartReview', version_name='1.20.1-forge-47.4.22', game_directory=game,
@@ -189,16 +211,13 @@ def main():
         print('PRODUCTION_HEART_INPUT_SHA256', original, 'profile=' + args.profile, flush=True)
         xvfb = child = None
         with (attempt / 'xvfb.log').open('w') as xlog:
+            authority = make_authority(temporary, args.display)
             try:
-                xvfb = subprocess.Popen(['unshare', '-Ur', 'Xvfb', ':' + str(args.display), '-screen', '0', '1920x1080x24',
-                    '-nolisten', 'unix', '-nolock', '-listen', 'tcp', '-ac', '-noreset'], stdout=xlog, stderr=subprocess.STDOUT, start_new_session=True)
-                for _ in range(50):
-                    if xvfb.poll() is not None: raise RuntimeError('Production Xvfb exited')
-                    try:
-                        with socket.create_connection(('127.0.0.1', 6000 + args.display), timeout=.2): break
-                    except OSError: time.sleep(.1)
-                else: raise RuntimeError('Production Xvfb unavailable')
-                env = dict(os.environ, DISPLAY='127.0.0.1:' + str(args.display), LIBGL_ALWAYS_SOFTWARE='1', TMPDIR=str(temporary))
+                xvfb = subprocess.Popen(xvfb_command(args.display, authority), stdout=xlog,
+                    stderr=subprocess.STDOUT, start_new_session=True)
+                wait_unix_display(xvfb, args.display)
+                env = dict(os.environ, DISPLAY=':' + str(args.display), XAUTHORITY=str(authority),
+                           LIBGL_ALWAYS_SOFTWARE='1', TMPDIR=str(temporary))
                 logpath = attempt / 'client.log'
                 with logpath.open('w') as log:
                     child = subprocess.Popen(command, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -214,7 +233,9 @@ def main():
                 try: stop(child)
                 finally:
                     try: stop(xvfb)
-                    finally: reap_owned_children()
+                    finally:
+                        authority.unlink(missing_ok=True)
+                        reap_owned_children()
 
 
 if __name__ == '__main__': main()

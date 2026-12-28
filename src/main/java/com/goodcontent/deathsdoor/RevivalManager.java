@@ -41,7 +41,7 @@ public final class RevivalManager {
     private static final HealthGate.Sources HEALTH_SOURCES = new HealthGate.Sources();
     private static final HealthGate.Writes HEALTH_WRITES = new HealthGate.Writes();
     private static final Set<ServerPlayer> TERMINATING = Collections.newSetFromMap(new IdentityHashMap<>());
-    private record PendingRolledMaim(Region region, MaimType type) {}
+    private record PendingRolledMaim(Region region, MaimType type, boolean countsAsSurvivedCheck) {}
     private static final Map<ServerPlayer, PendingRolledMaim> PENDING_ROLLED_MAIMS = new IdentityHashMap<>();
     private static final Map<ServerPlayer, Float> CATASTROPHIC_HEALTH = new IdentityHashMap<>();
     private static final Map<UUID, Treatment> TREATMENTS = new HashMap<>();
@@ -223,7 +223,7 @@ public final class RevivalManager {
                     p.level().getGameTime(), p.getUUID().toString(), ""), result.name(), region.name(), type.name());
         if (result == BodyState.HitResult.FINAL_DEATH) {
             TERMINATING.add(p);
-            PENDING_ROLLED_MAIMS.put(p, new PendingRolledMaim(region, type));
+            PENDING_ROLLED_MAIMS.put(p, new PendingRolledMaim(region, type, hit != null && hit.hpDamage() > 0));
             setDamageHealth(p, 0, HealthGate.WriteKind.DAMAGE_WRITE, observeDamage, false);
             return;
         }
@@ -338,10 +338,10 @@ public final class RevivalManager {
         return subject != null && viewer.isAlive() && !viewer.isSpectator() && subject.isAlive() && !isFinalized(viewer) && !isFinalized(subject)
             && viewer.level() == subject.level() && (viewer == subject || viewer.distanceToSqr(subject) <= Math.pow(Math.min(RevivalConfig.INTERACTION_DISTANCE.get(), viewer.getAttributeValue(ForgeMod.ENTITY_REACH.get())), 2) && viewer.hasLineOfSight(subject));
     }
-    public static void openBody(ServerPlayer viewer, ServerPlayer subject) {
-        if (!validTreatmentTarget(viewer, subject)) return;
+    public static boolean openBody(ServerPlayer viewer, ServerPlayer subject) {
+        if (!validTreatmentTarget(viewer, subject)) return false;
         if (!RevivalNetwork.isViewing(viewer, subject)) cancelTreatment(viewer, "");
-        RevivalNetwork.sendBody(viewer, subject, snapshot(subject));
+        return RevivalNetwork.sendBody(viewer, subject, snapshot(subject));
     }
     public static void closeBody(ServerPlayer viewer) {
         cancelTreatment(viewer, "Treatment canceled"); RevivalNetwork.closeBody(viewer);
@@ -354,23 +354,24 @@ public final class RevivalManager {
         Treatment treatment = TREATMENTS.get(healer.getUUID());
         return treatment != null && treatment.subject.equals(subject.getUUID());
     }
-    public static void startTreatment(ServerPlayer viewer, ServerPlayer subject) {
+    public static boolean startTreatment(ServerPlayer viewer, ServerPlayer subject) {
         if (!validTreatmentTarget(viewer, subject) || !RevivalNetwork.isViewing(viewer, subject)) {
-            com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(viewer, "treatment", "treatment.start", "rejected", "target_or_view"); return;
+            com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(viewer, "treatment", "treatment.start", "rejected", "target_or_view"); return false;
         }
         if (TREATMENTS.containsKey(viewer.getUUID())) {
-            com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(viewer, "treatment", "treatment.start", "rejected", "already_treating"); return;
+            com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(viewer, "treatment", "treatment.start", "rejected", "already_treating"); return false;
         }
         Maim maim = nextMaim(viewer, subject);
         if (maim == null) {
             com.goodcontent.deathsdoor.diagnostics.RuntimeDiagnostics.playerEvent(viewer, "treatment", "treatment.start", "rejected", "no_injuries");
-            RevivalNetwork.treatmentStatus(viewer, subject, 0, "No active injuries"); return;
+            RevivalNetwork.treatmentStatus(viewer, subject, 0, "No active injuries"); return false;
         }
         Treatment admitted = new Treatment(viewer.getUUID(), subject.getUUID(), maim);
         TREATMENTS.put(viewer.getUUID(), admitted);
         observeTreatment(subject, "treatment.start", "admitted", "native_treatment_stored", admitted, null);
         RevivalNetwork.treatmentStatus(viewer, subject, 0, "Treatment started");
         RevivalNetwork.refreshViewing(viewer, subject);
+        return true;
     }
     public static void cancelTreatment(ServerPlayer viewer, String reason) {
         Treatment previous = TREATMENTS.remove(viewer.getUUID());
@@ -498,17 +499,18 @@ public final class RevivalManager {
         PendingRolledMaim pending = PENDING_ROLLED_MAIMS.remove(p);
         Float previousHealth = CATASTROPHIC_HEALTH.remove(p);
         if (previousHealth != null && !isFinalized(p)) {
-            // Honor another mod's death cancellation without manufacturing an injury.
-            setHealthInternal(p, state(p).atDoor() ? SENTINEL : Math.max(SENTINEL, Math.min(p.getMaxHealth(), previousHealth)),
-                    HealthGate.WriteKind.CANCELED_DEATH_ROLLBACK);
+            // Honor another mod's death cancellation and any recovery it actually supplied.
+            if (p.getHealth() <= 0) {
+                setHealthInternal(p, state(p).atDoor() ? SENTINEL : Math.max(SENTINEL, Math.min(p.getMaxHealth(), previousHealth)),
+                        HealthGate.WriteKind.CANCELED_DEATH_ROLLBACK);
+            }
             DIRTY.remove(p); save(p); refresh(p);
         }
         if (state(p).atDoor() && p.getHealth() <= 0)
             setHealthInternal(p, SENTINEL, HealthGate.WriteKind.CANCELED_DEATH_ROLLBACK);
         if (pending != null && !isFinalized(p)) {
             // A canceled final-death event survived this accepted hit: its consequence is still guaranteed.
-            DamageLedger.AcceptedHit accepted = DamageLedger.acceptedHit(p);
-            if (accepted != null && accepted.hpDamage() > 0) LifeRecords.add(p, LifeMetric.CHECKS_SURVIVED, 1);
+            if (pending.countsAsSurvivedCheck()) LifeRecords.add(p, LifeMetric.CHECKS_SURVIVED, 1);
             Maim maim = state(p).addMaim(pending.region(), pending.type(), now(p));
             DIRTY.remove(p);
             save(p);
@@ -521,7 +523,7 @@ public final class RevivalManager {
         CompoundTag tag = p.getPersistentData().getCompound(RECAP);
         if (tag.isEmpty()) return;
         long tick = tag.getLong("tick");
-        RevivalNetwork.sendRecap(p, BodySnapshot.of(p.getUUID(), 0, tag.getFloat("maxHealth"), BodyState.load(tag.getCompound("body"), tick), tick, loadTuning(tag.getCompound("tuning"))), DamageLedger.Summary.load(tag.getCompound("damage")));
+        RevivalNetwork.sendRecap(p, BodySnapshot.of(p.getUUID(), 0, tag.getFloat("maxHealth"), BodyState.load(tag.getCompound("body"), tick), tick, BodyTuning.fromRecap(tag.getCompound("tuning"))), DamageLedger.Summary.load(tag.getCompound("damage")));
     }
     private static CompoundTag saveTuning(BodyTuning t) {
         CompoundTag tag = new CompoundTag();
@@ -530,17 +532,13 @@ public final class RevivalManager {
         for (int i = 0; i < values.length; i++) tag.putDouble("v" + i, values[i]);
         tag.putInt("healing", t.healingLockTicks()); tag.putInt("trauma", t.traumaLifetimeTicks()); return tag;
     }
-    private static BodyTuning loadTuning(CompoundTag tag) {
-        if (tag.isEmpty()) return BodyTuning.DEFAULT;
-        return new BodyTuning(tag.getDouble("v0"), tag.getDouble("v1"), tag.getDouble("v2"), tag.getDouble("v3"),
-            tag.getDouble("v4"), tag.getDouble("v5"), tag.getDouble("v6"), tag.getDouble("v7"), tag.getDouble("v8"),
-            tag.getDouble("v9"), tag.getDouble("v10"), tag.getInt("healing"), tag.getInt("trauma"));
-    }
     public static void login(ServerPlayer p) { LifeRecords.login(p); refresh(p); if (isFinalized(p)) sendRecap(p); }
     public static void logout(ServerPlayer p) {
+        PressureHealth.clear(p.getAttribute(Attributes.MAX_HEALTH));
         LifeRecords.logout(p);
         RevivalNetwork.closeBody(p);
         RevivalNetwork.closeSubject(p);
+        RevivalNetwork.forgetSubject(p);
         interruptParticipant(p, "Treatment interrupted: player disconnected");
         if (!isFinalized(p)) save(p);
         STATES.remove(p); DIRTY.remove(p); TERMINATING.remove(p); PENDING_ROLLED_MAIMS.remove(p); CATASTROPHIC_HEALTH.remove(p);
@@ -557,11 +555,22 @@ public final class RevivalManager {
     }
     public static void shutdown() { LifeRecords.shutdown(); STATES.clear(); DIRTY.clear(); TERMINATING.clear(); PENDING_ROLLED_MAIMS.clear(); CATASTROPHIC_HEALTH.clear(); TREATMENTS.clear(); RevivalNetwork.clear(); }
 
+    static void saveAndRefreshDebugBody(ServerPlayer player) {
+        DIRTY.remove(player);
+        save(player);
+        refresh(player);
+    }
+
+    public static double armReduction(ServerPlayer player) {
+        return state(player).armReduction(now(player), RevivalConfig.tuning());
+    }
+
     /** Explicit admin fixture command; callers restrict this to isolated review players. */
     public static void debugScenario(ServerPlayer p, String fixture) {
-        fixture = fixture.replace('_', '-');
-        if (!Set.of("healthy", "mixed", "severe", "long-history", "door", "healing-lock", "trauma-expiry", "final-death").contains(fixture)) throw new IllegalArgumentException("Unknown injury fixture");
+        fixture = InjuryFixtureNames.canonical(fixture);
+        if (fixture == null) throw new IllegalArgumentException("Unknown injury fixture");
         if (fixture.equals("final-death")) { p.hurt(p.damageSources().genericKill(), Float.MAX_VALUE); return; }
+        PressureHealth.clear(p.getAttribute(Attributes.MAX_HEALTH));
         interruptParticipant(p, "Review scenario reset");
         p.getPersistentData().remove(FINALIZED); p.getPersistentData().remove(RECAP);
         state(p).clear(); TERMINATING.remove(p); PENDING_ROLLED_MAIMS.remove(p); CATASTROPHIC_HEALTH.remove(p);
@@ -578,6 +587,6 @@ public final class RevivalManager {
         if (fixture.equals("door") || fixture.equals("healing-lock") || fixture.equals("severe")) {
             state(p).enterDoor(now(p), RevivalConfig.tuning()); setHealthInternal(p, SENTINEL, HealthGate.WriteKind.DEBUG_SETUP);
         } else { applyModifiers(p); setHealthInternal(p, p.getMaxHealth(), HealthGate.WriteKind.DEBUG_SETUP); }
-        save(p); refresh(p);
+        saveAndRefreshDebugBody(p);
     }
 }

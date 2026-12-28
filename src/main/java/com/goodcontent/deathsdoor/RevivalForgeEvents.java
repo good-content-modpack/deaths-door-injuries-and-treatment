@@ -67,13 +67,13 @@ public final class RevivalForgeEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void interact(PlayerInteractEvent.EntityInteract event) {
         if (event.getEntity() instanceof ServerPlayer viewer && event.getTarget() instanceof ServerPlayer subject
-                && RevivalManager.validTreatmentTarget(viewer, subject)) {
-            RevivalManager.openBody(viewer, subject); event.setCanceled(true); event.setCancellationResult(InteractionResult.SUCCESS);
+                && RevivalManager.openBody(viewer, subject)) {
+            event.setCanceled(true); event.setCancellationResult(InteractionResult.SUCCESS);
         }
     }
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void attack(AttackEntityEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player && RevivalManager.snapshot(player).regionalReduction(Region.LEFT_ARM) >= 1)
+        if (event.getEntity() instanceof ServerPlayer player && RevivalManager.armReduction(player) >= 1)
             event.setCanceled(true);
     }
     @SubscribeEvent

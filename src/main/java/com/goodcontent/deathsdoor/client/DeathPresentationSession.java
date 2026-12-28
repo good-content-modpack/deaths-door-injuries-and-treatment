@@ -6,7 +6,7 @@ import java.util.function.LongSupplier;
 /** Screen-episode clock. Init/resize and packet arrival deliberately do not restart it. */
 public final class DeathPresentationSession {
     private final LongSupplier clock;
-    private Object episode;
+    private Object episode, initialized;
     private long started;
     private boolean details;
     private boolean finished;
@@ -17,7 +17,9 @@ public final class DeathPresentationSession {
         started = clock.getAsLong(); details = false; finished = false;
         return true;
     }
+    public void initialize(Object screen) { initialized = Objects.requireNonNull(screen); }
     public boolean owns(Object screen) { return episode == screen; }
+    public boolean ownsWidgets(Object screen) { return initialized == screen || owns(screen); }
     public long elapsed() { return Math.max(0, clock.getAsLong() - started); }
     public boolean immediate(boolean reducedMotion) { return reducedMotion || finished; }
     public boolean summary(boolean reducedMotion) { return DeathRevealSchedule.summary(elapsed(), immediate(reducedMotion)); }
@@ -26,5 +28,5 @@ public final class DeathPresentationSession {
     public boolean details() { return details; }
     public void finishReveal() { finished = true; }
     public void toggleDetails() { details = !details; finishReveal(); }
-    public void clear() { episode = null; started = 0; details = false; finished = false; }
+    public void clear() { episode = null; initialized = null; started = 0; details = false; finished = false; }
 }

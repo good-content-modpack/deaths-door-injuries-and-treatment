@@ -60,6 +60,27 @@ class LifeRecordTest {
         var cards = r.freeze().cards(); assertEquals(LifeRecap.Badge.MATCHED, cards.get(0).badges().get(0));
         assertEquals(LifeRecap.Badge.FIRST, cards.get(1).badges().get(0));
     }
+    @Test void recapNbtRejectsMissingOrContradictoryCardsButKeepsReachedTierWithoutNewMilestone() {
+        var life = new LifeRecord(false);
+        life.add(LifeMetric.CHECKS_SURVIVED, 10);
+        life.freeze();
+        life.nextLife();
+        life.add(LifeMetric.CHECKS_SURVIVED, 10);
+        var recap = life.freeze();
+        assertEquals(3, recap.cards().get(0).milestoneTier());
+        assertEquals(List.of(LifeRecap.Badge.MATCHED), recap.cards().get(0).badges());
+        var saved = LifeRecordsData.writeRecap(recap);
+        assertEquals(recap, LifeRecordsData.readRecap(saved));
+        var cards = saved.getList("cards", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        cards.getCompound(0).putIntArray("badges", new int[]{LifeRecap.Badge.BEST.ordinal(), LifeRecap.Badge.MATCHED.ordinal()});
+        assertThrows(IllegalArgumentException.class, () -> LifeRecordsData.readRecap(saved));
+        cards.getCompound(0).putIntArray("badges", new int[]{LifeRecap.Badge.MATCHED.ordinal()});
+        cards.getCompound(0).putInt("tier", 1);
+        assertThrows(IllegalArgumentException.class, () -> LifeRecordsData.readRecap(saved));
+        cards.clear();
+        assertThrows(IllegalArgumentException.class, () -> LifeRecordsData.readRecap(saved));
+    }
+
     @Test void immutableDtoRejectsUnboundedOrCorruptInput() {
         List<Double> values = new ArrayList<>(Collections.nCopies(10, 0d));
         LifeRecap recap = new LifeRecap(1, UUID.randomUUID(), false, true, values, values, List.of());

@@ -9,11 +9,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LifeRecapPacketTest {
     @Test void boundedRoundTrip() {
-        List<Double> values = Collections.nCopies(10, 10d), bests = Collections.nCopies(10, 1d);
-        List<LifeRecap.Card> cards = new ArrayList<>();
-        for (LifeMetric m : List.of(LifeMetric.CHECKS_SURVIVED, LifeMetric.DOOR_ENTRIES, LifeMetric.INJURIES_TREATED))
-            cards.add(new LifeRecap.Card(m, 10, 1, List.of(LifeRecap.Badge.BEST, LifeRecap.Badge.MILESTONE), 3));
-        LifeRecap recap = new LifeRecap(1, UUID.randomUUID(), false, true, values, bests, cards);
+        var life = new LifeRecord(false);
+        for (LifeMetric m : List.of(LifeMetric.CHECKS_SURVIVED, LifeMetric.DOOR_ENTRIES, LifeMetric.INJURIES_TREATED)) life.add(m, 1);
+        life.freeze(); life.nextLife();
+        for (LifeMetric m : List.of(LifeMetric.CHECKS_SURVIVED, LifeMetric.DOOR_ENTRIES, LifeMetric.INJURIES_TREATED)) life.add(m, 1000);
+        LifeRecap recap = life.freeze();
+        assertEquals(3, recap.cards().size());
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             LifeRecapPacket.encode(new LifeRecapPacket(recap), buf);
@@ -38,6 +39,22 @@ class LifeRecapPacketTest {
             assertThrows(IllegalArgumentException.class, () -> LifeRecapPacket.decode(buf));
         } finally { buf.release(); }
     }
+    @Test void rejectSemanticallyFalseBadgesAndMissingCards() {
+        var life = new LifeRecord(false);
+        life.add(LifeMetric.CHECKS_SURVIVED, 10);
+        var recap = life.freeze();
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            LifeRecapPacket.encode(new LifeRecapPacket(recap), buf);
+            assertEquals(LifeRecap.Badge.FIRST, recap.cards().get(0).badges().get(1));
+            buf.setByte(buf.writerIndex() - 1, LifeRecap.Badge.BEST.ordinal());
+            assertThrows(IllegalArgumentException.class, () -> LifeRecapPacket.decode(buf));
+            buf.clear();
+            header(buf, 10); buf.writeVarInt(0);
+            assertThrows(IllegalArgumentException.class, () -> LifeRecapPacket.decode(buf));
+        } finally { buf.release(); }
+    }
+
     private static void header(FriendlyByteBuf buf, double value) {
         buf.writeVarInt(1); buf.writeUUID(UUID.randomUUID()); buf.writeBoolean(false); buf.writeBoolean(true);
         for (int i = 0; i < 20; i++) buf.writeDouble(value);

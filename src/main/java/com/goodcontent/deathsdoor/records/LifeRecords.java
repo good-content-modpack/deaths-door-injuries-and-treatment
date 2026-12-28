@@ -11,16 +11,20 @@ import java.util.function.Predicate;
 
 /** Logical-server adapter. Arena is supplied by its native owner, without reflection or guessed tags. */
 public final class LifeRecords {
-    private static Predicate<ServerPlayer> arena = player -> false;
-    private static Predicate<ServerPlayer> arenaCollection = player -> false;
+    private static final ArenaPolicy<ServerPlayer> ARENA = new ArenaPolicy<>();
     private record DeathAttempt(int xp, boolean arena) {}
     private static final Map<ServerPlayer, DeathAttempt> PENDING = new IdentityHashMap<>();
     private LifeRecords() {}
     public static void registerArenaEligibility(Predicate<ServerPlayer> provider) { registerArenaEligibility(provider, provider); }
     public static void registerArenaEligibility(Predicate<ServerPlayer> participant, Predicate<ServerPlayer> collectionSuspended) {
-        arena = Objects.requireNonNull(participant); arenaCollection = Objects.requireNonNull(collectionSuspended);
+        ARENA.install(participant, collectionSuspended);
     }
-    public static boolean inArena(ServerPlayer player) { return arena.test(player); }
+    public static boolean inArena(ServerPlayer player) { return ARENA.participant(player); }
+    /** Synchronous disposable fixture scope; unrelated actors always retain the installed provider. */
+    public static void withArenaFixture(ServerPlayer player, boolean participant, boolean collectionSuspended, Runnable action) {
+        if (!player.server.isSameThread()) throw new IllegalStateException("Arena fixture must run on its server thread");
+        ARENA.withFixture(player, participant, collectionSuspended, action);
+    }
     private static LifeRecord record(ServerPlayer p) {
         LifeRecordsData data = LifeRecordsData.get(p.server);
         LifeRecord present = data.find(p.getUUID()); if (present != null) return present;
@@ -34,7 +38,7 @@ public final class LifeRecords {
         if (r.finalized || r.containedDeath) return false;
         GameType mode = p.gameMode.getGameModeForPlayer();
         if (r.eligible && (mode == GameType.CREATIVE || mode == GameType.ADVENTURE)) { r.invalidate(); dirty(p); }
-        return mode == GameType.SURVIVAL && !arenaCollection.test(p);
+        return mode == GameType.SURVIVAL && !ARENA.collectionSuspended(p);
     }
     public static void login(ServerPlayer p) { if (!(p instanceof net.minecraftforge.common.util.FakePlayer)) record(p); }
     public static void tick(ServerPlayer p) {

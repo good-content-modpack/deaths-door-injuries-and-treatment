@@ -34,7 +34,10 @@ final class RuntimeRefmapBuildContractTest {
         assertTrue(gate.contains("types.keys == expected.keys.map"));
         assertTrue(gate.contains("mappings.keys == selectors.keys"));
         assertTrue(gate.contains("data[\"searge\"]"));
-        assertTrue(gate.contains("if (mapped.startsWith(\"L\")) mapped.substringAfter(';') else mapped"));
+        assertTrue(gate.contains("check(mapped == exactReference)"));
+        assertTrue(gate.contains("requireSide(\"mixins\", expectedCommon) + requireSide(\"client\", expectedClient) + requireSide(\"server\", emptySet())"));
+        assertTrue(gate.contains("f_95907_:Lnet/minecraft/network/chat/Component;"));
+        assertTrue(gate.contains("Lnet/minecraft/server/level/ServerPlayer;m_6667_(Lnet/minecraft/world/damagesource/DamageSource;)V"));
         assertTrue(gate.contains("MantleHealthMixin") && gate.contains("m_21223_"));
         assertTrue(gate.contains("PlayerDamageMixin") && gate.contains("m_21153_"));
         assertFalse(gate.contains("dependsOn(stageRuntimeJar)"));

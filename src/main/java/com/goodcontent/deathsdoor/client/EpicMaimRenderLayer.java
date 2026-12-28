@@ -23,7 +23,10 @@ import yesman.epicfight.client.renderer.patched.entity.PPlayerRenderer;
 import yesman.epicfight.client.renderer.patched.layer.PatchedLayer;
 import yesman.epicfight.client.renderer.patched.layer.WearableItemLayer;
 import yesman.epicfight.client.world.capabilites.entitypatch.player.AbstractClientPlayerPatch;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -73,6 +76,8 @@ final class EpicMaimRenderLayer extends PatchedLayer<AbstractClientPlayer,
         if (player.isInvisible() || player.isSpectator()) return;
         HumanoidMesh skin = renderer.getMeshProvider(patch).get(); // ALEX or BIPED
         Mesh.DrawingFunction mark = null;
+        // Parts and armature are stable during this render call. Never reuse across poses or resource loads.
+        Map<SkinnedMesh, List<ArmorTriangle>> armorClassification = new IdentityHashMap<>();
         for (Region region : Region.values()) {
             for (MaimType type : MaimType.values()) {
                 if (ClientRevivalState.count(player.getUUID(), region, type) <= 0) continue;
@@ -90,26 +95,28 @@ final class EpicMaimRenderLayer extends PatchedLayer<AbstractClientPlayer,
                     // custom armor, rather than placing skin-sized cubes beneath the armor.
                     SkinnedMesh mesh = WearableItemLayer.getCachedModel(armor);
                     if (mesh == null) mesh = skin.getHumanoidArmorModel(slot).get();
-                    drawArmor(mesh, region, patch, type, pose, buffers, light, poses, mark);
+                    if (!armorClassification.containsKey(mesh)) armorClassification.put(mesh, classifyArmor(mesh, patch));
+                    var triangles = armorClassification.get(mesh);
+                    if (triangles != null) drawArmor(mesh, triangles, region, patch, type, pose, buffers, light, poses, mark);
                 }
             }
         }
     }
 
-    private static void drawArmor(SkinnedMesh mesh, Region region,
-            AbstractClientPlayerPatch<AbstractClientPlayer> patch, MaimType type,
-            PoseStack pose, MultiBufferSource buffers, int light, OpenMatrix4f[] poses,
-            Mesh.DrawingFunction mark) {
+    private record ArmorTriangle(Region region, boolean outerHelmet) {}
+
+    private static List<ArmorTriangle> classifyArmor(SkinnedMesh mesh, AbstractClientPlayerPatch<AbstractClientPlayer> patch) {
         // Native leggings/boots use a single "noGroups" part. Partition complete
         // triangles by their native skinning weights, not part-name/left-right guesses.
-        // The same path also covers baked/custom armor with arbitrary part names.
-        java.util.List<Boolean> selected = new java.util.ArrayList<>();
+        List<ArmorTriangle> triangles = new ArrayList<>();
+        float[] weights = new float[Region.values().length];
+        float[] uv = mesh.uvs();
         for (var part : mesh.getAllParts()) {
             if (part.isHidden()) continue;
             var vertices = part.getVertices();
-            if (vertices.size() % 3 != 0) return; // unsupported topology: never emit partial triangles
+            if (vertices.size() % 3 != 0) return null; // unsupported topology: never emit partial triangles
             for (int start = 0; start < vertices.size(); start += 3) {
-                float[] weights = new float[Region.values().length];
+                Arrays.fill(weights, 0);
                 for (int v = start; v < start + 3; v++) {
                     int position = vertices.get(v).position;
                     int[] joints = mesh.affectingJointIndices()[position];
@@ -119,15 +126,25 @@ final class EpicMaimRenderLayer extends PatchedLayer<AbstractClientPlayer,
                         if (bound != null) weights[bound.ordinal()] += mesh.weights()[indices[i]];
                     }
                 }
-                boolean show = MaimSurface.dominantRegion(weights) == region;
-                selected.add(show); selected.add(show); selected.add(show);
+                Region region = MaimSurface.dominantRegion(weights);
+                boolean outer = region == Region.HEAD && MaimSurface.outerHelmetTriangle(
+                    uv[vertices.get(start).uv * 2], uv[vertices.get(start + 1).uv * 2], uv[vertices.get(start + 2).uv * 2]);
+                triangles.add(new ArmorTriangle(region, outer));
             }
         }
+        return triangles;
+    }
+
+    private static void drawArmor(SkinnedMesh mesh, List<ArmorTriangle> triangles, Region region,
+            AbstractClientPlayerPatch<AbstractClientPlayer> patch, MaimType type,
+            PoseStack pose, MultiBufferSource buffers, int light, OpenMatrix4f[] poses,
+            Mesh.DrawingFunction mark) {
         int[] vertex = {0};
         Mesh.DrawingFunction markRegion = (out, x, y, z, nx, ny, nz,
                 packedLight, r, g, b, a, u, v, overlay) -> {
-            if (selected.get(vertex[0]++)) mark.draw(out, x, y, z, nx, ny, nz,
-                    packedLight, r, g, b, a, MaimSurface.armorU(region, u), MaimSurface.armorV(v), overlay);
+            var triangle = triangles.get(vertex[0]++ / 3);
+            if (triangle.region() == region) mark.draw(out, x, y, z, nx, ny, nz,
+                    packedLight, r, g, b, a, MaimSurface.armorU(region, u, triangle.outerHelmet()), MaimSurface.armorV(v), overlay);
         };
         mesh.drawPosed(pose, buffers.getBuffer(EpicFightRenderTypes.getTriangulated(
                 RenderType.entityTranslucent(MaimRenderLayer.texture(type)))), markRegion,

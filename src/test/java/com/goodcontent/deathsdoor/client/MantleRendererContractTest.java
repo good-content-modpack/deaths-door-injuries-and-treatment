@@ -105,6 +105,74 @@ class MantleRendererContractTest {
         }
         reject(type, "both ordinary/damage drawers");
     }
+    private MethodInsnNode call(ClassNode type, String name) {
+        for (AbstractInsnNode insn : entry(type).instructions)
+            if (insn instanceof MethodInsnNode method && method.name.equals(name)) return method;
+        throw new AssertionError(name);
+    }
+
+    @Test void rejectsChangedRememberedAndPreCeilAbsorptionAmounts() throws Exception {
+        var type = nativeRenderer();
+        var draw = call(type, "renderHeartsWithDamage");
+        entry(type).instructions.insertBefore(draw, new InsnNode(Opcodes.ICONST_1));
+        entry(type).instructions.insertBefore(draw, new InsnNode(Opcodes.IADD));
+        reject(type, "remembered-health drawing flow");
+        type = nativeRenderer();
+        var read = call(type, "m_6103_");
+        entry(type).instructions.insert(read, new InsnNode(Opcodes.FADD));
+        entry(type).instructions.insert(read, new InsnNode(Opcodes.FCONST_1));
+        reject(type, "independent absorption");
+    }
+
+    @Test void rejectsAlternativeCameraAndWrongAbsorptionReceiver() throws Exception {
+        var type = nativeRenderer();
+        var read = call(type, "m_6103_");
+        entry(type).instructions.set(read.getPrevious(), new InsnNode(Opcodes.ACONST_NULL));
+        reject(type, "absorption receiver must originate from the camera");
+        type = nativeRenderer();
+        var h = health(type);
+        var receiver = h.getPrevious();
+        var other = new LabelNode();
+        var merge = new LabelNode();
+        var branch = new InsnList();
+        branch.add(new InsnNode(Opcodes.ICONST_0));
+        branch.add(new JumpInsnNode(Opcodes.IFEQ, other));
+        entry(type).instructions.insertBefore(receiver, branch);
+        var alternate = new InsnList();
+        alternate.add(new JumpInsnNode(Opcodes.GOTO, merge));
+        alternate.add(other);
+        alternate.add(new InsnNode(Opcodes.ACONST_NULL));
+        alternate.add(merge);
+        entry(type).instructions.insert(receiver, alternate);
+        reject(type, "health receiver must originate from the camera");
+    }
+
+    @Test void rejectsWrongHistoryInstanceAndValidButWrongDrawer() throws Exception {
+        var type = nativeRenderer();
+        for (AbstractInsnNode i : entry(type).instructions) if (i instanceof FieldInsnNode f
+                && f.name.equals("displayHealth") && f.getOpcode() == Opcodes.GETFIELD) {
+            entry(type).instructions.insertBefore(f, new InsnNode(Opcodes.POP));
+            entry(type).instructions.insertBefore(f, new InsnNode(Opcodes.ACONST_NULL));
+            break;
+        }
+        reject(type, "history read must use entry renderer instance");
+        type = nativeRenderer();
+        call(type, "renderHeartsWithDamage").name = "renderHearts";
+        reject(type, "both ordinary/damage drawers");
+    }
+
+    @Test void rejectsEarlyReturnFromOneDrawingPath() throws Exception {
+        var type = nativeRenderer();
+        var original = new LabelNode();
+        var branch = new InsnList();
+        branch.add(new InsnNode(Opcodes.ICONST_0));
+        branch.add(new JumpInsnNode(Opcodes.IFEQ, original));
+        branch.add(new InsnNode(Opcodes.RETURN));
+        branch.add(original);
+        entry(type).instructions.insert(call(type, "renderHeartsWithDamage"), branch);
+        reject(type, "cancellation on every native drawing exit");
+    }
+
     @Test void installedMantleMissingTargetIsExplicitlyRejected() {
         var error = assertThrows(IllegalStateException.class, () -> MantleCompatibilityPlugin.admit(true, "1.11.104", () -> null));
         assertTrue(error.getMessage().contains("installed Mantle renderer missing"));

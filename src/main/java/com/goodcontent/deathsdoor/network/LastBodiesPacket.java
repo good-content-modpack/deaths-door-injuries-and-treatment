@@ -11,6 +11,8 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -34,13 +36,40 @@ public record LastBodiesPacket(List<Body> bodies) {
     }
 
     static LastBodiesPacket nearby(List<Body> online, UUID viewer, ResourceLocation dimension, Vec3 eye) {
-        var nearby = online.stream().filter(body -> !body.owner.equals(viewer)
-                && body.dimension.equals(dimension)
-                && body.pos.distToCenterSqr(eye) <= RANGE * RANGE).toList();
-        if (nearby.size() > MAX_BODIES) nearby = nearby.stream()
-                .sorted(Comparator.comparingDouble(body -> body.pos.distToCenterSqr(eye)))
-                .limit(MAX_BODIES).toList();
-        return new LastBodiesPacket(nearby);
+        return new Sites(online).nearby(viewer, dimension, eye);
+    }
+
+    static final class Sites {
+        private record Cell(int x, int y, int z) {}
+        private record Site(int order, Body body) {}
+        private final Map<ResourceLocation, Map<Cell, List<Site>>> dimensions = new HashMap<>();
+        Sites(List<Body> online) {
+            for (int i = 0; i < online.size(); ++i) {
+                var site = online.get(i);
+                var p = site.pos();
+                dimensions.computeIfAbsent(site.dimension(), ignored -> new HashMap<>())
+                        .computeIfAbsent(cell(p.getX(), p.getY(), p.getZ()), ignored -> new ArrayList<>()).add(new Site(i, site));
+            }
+        }
+        private static Cell cell(double x, double y, double z) {
+            return new Cell((int) Math.floor(x / RANGE), (int) Math.floor(y / RANGE), (int) Math.floor(z / RANGE));
+        }
+        LastBodiesPacket nearby(UUID viewer, ResourceLocation dimension, Vec3 eye) {
+            var map = dimensions.get(dimension);
+            if (map == null) return new LastBodiesPacket(List.of());
+            var origin = cell(eye.x, eye.y, eye.z);
+            var local = new ArrayList<Site>();
+            for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) for (int dz = -1; dz <= 1; ++dz) {
+                var bucket = map.get(new Cell(origin.x + dx, origin.y + dy, origin.z + dz));
+                if (bucket != null) for (var site : bucket) {
+                    var body = site.body();
+                    if (!body.owner.equals(viewer) && body.pos.distToCenterSqr(eye) <= RANGE * RANGE) local.add(site);
+                }
+            }
+            var order = Comparator.comparingInt(Site::order);
+            if (local.size() > MAX_BODIES) order = Comparator.<Site>comparingDouble(site -> site.body.pos.distToCenterSqr(eye)).thenComparing(order);
+            return new LastBodiesPacket(local.stream().sorted(order).limit(MAX_BODIES).map(Site::body).toList());
+        }
     }
 
     static void encode(LastBodiesPacket packet, FriendlyByteBuf buf) {

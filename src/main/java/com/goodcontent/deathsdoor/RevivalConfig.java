@@ -20,7 +20,7 @@ public final class RevivalConfig {
         TRAUMA_LIFETIME = b.defineInRange("traumaLifetimeTicks", 1200, 1, 72000);
         RESTING_EFFECT = b.defineInRange("restingFunctionalMultiplier", .5, 0, 1);
         TRAUMA_INCREMENT = b.defineInRange("functionalIncrementPerTrauma", .1, 0, 1);
-        TORSO_LIMIT = b.defineInRange("torsoMaximumReduction", .5, 0, .5);
+        TORSO_LIMIT = b.defineInRange("torsoMaximumReduction", BodyTuning.MAX_TORSO_REDUCTION, 0, BodyTuning.MAX_TORSO_REDUCTION);
         TORSO_K = b.defineInRange("torsoHalfSaturation", 3., .01, 1000);
         LEG_LIMIT = b.defineInRange("eachLegMaximumReduction", .5, 0, .5);
         LEG_K = b.defineInRange("legHalfSaturation", 3., .01, 1000);
@@ -31,13 +31,16 @@ public final class RevivalConfig {
         TYPE_OVERRIDES = b.comment("Damage registry ID=CRACKED|BURNT|OPENED|LOW_OXYGEN. Overrides precede damage/weapon tags.")
             .defineListAllowEmpty("damageTypeOverrides", List.of(), value -> value instanceof String s && s.matches("[a-z0-9_.-]+:[a-z0-9_./-]+=(CRACKED|BURNT|OPENED|LOW_OXYGEN)"));
         BYPASS_TYPES = b.comment("Registry IDs or existing explicit special-kill message IDs; bypass borrowed time.")
-            .defineListAllowEmpty("bypassDamageTypes", List.of("gorgon", "sgcraft:transient", "sgcraft:iris", "vampirism_dbno", "hordes:infection", "minecraft:generic_kill", "minecraft:out_of_world"), value -> value instanceof String s && !s.isBlank());
+            .defineListAllowEmpty("bypassDamageTypes", List.of("gorgon", "sgcraft:transient", "sgcraft:iris", "vampirism_dbno", "hordes:infection", "minecraft:generic_kill", "minecraft:out_of_world"), RevivalConfig::validBypassType);
         b.pop(); SPEC = b.build();
     }
     public static BodyTuning tuning() {
         return new BodyTuning(GLOBAL_DEATH.get(), HEAD_DEATH.get(), RESTING_EFFECT.get(), TRAUMA_INCREMENT.get(),
             TORSO_LIMIT.get(), TORSO_K.get(), LEG_LIMIT.get(), LEG_K.get(), ARM_INCREMENT.get(),
             TREATMENT_BASE.get(), TREATMENT_ARM.get(), HEALING_LOCK.get(), TRAUMA_LIFETIME.get());
+    }
+    static boolean validBypassType(Object value) {
+        return value instanceof String s && !s.isBlank() && s.equals(s.strip());
     }
     private RevivalConfig() {}
 }

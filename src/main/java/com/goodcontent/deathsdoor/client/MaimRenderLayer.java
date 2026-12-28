@@ -15,6 +15,8 @@ import net.minecraft.client.renderer.entity.player.PlayerRenderer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.EntityRenderersEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -33,7 +35,7 @@ public final class MaimRenderLayer extends RenderLayer<AbstractClientPlayer, Pla
     private MaimRenderLayer(PlayerRenderer renderer, boolean slim) {
         super(renderer);
         skin = model(slim, .6f);
-        armor = model(slim, 1.2f);
+        armor = model(false, 1.2f); // Vanilla armor never uses three-pixel slim arms.
     }
     private static PlayerModel<AbstractClientPlayer> model(boolean slim, float inflation) {
         return new PlayerModel<>(LayerDefinition.create(
@@ -78,10 +80,10 @@ public final class MaimRenderLayer extends RenderLayer<AbstractClientPlayer, Pla
         copyParts(base, skin); copyParts(base, armor);
         for (Region region : Region.values()) {
             boolean covered = switch (region) {
-                case HEAD -> !player.getItemBySlot(EquipmentSlot.HEAD).isEmpty();
-                case TORSO, LEFT_ARM, RIGHT_ARM -> !player.getItemBySlot(EquipmentSlot.CHEST).isEmpty();
-                case LEFT_LEG, RIGHT_LEG -> !player.getItemBySlot(EquipmentSlot.LEGS).isEmpty()
-                        || !player.getItemBySlot(EquipmentSlot.FEET).isEmpty();
+                case HEAD -> armorCovers(player.getItemBySlot(EquipmentSlot.HEAD), EquipmentSlot.HEAD);
+                case TORSO, LEFT_ARM, RIGHT_ARM -> armorCovers(player.getItemBySlot(EquipmentSlot.CHEST), EquipmentSlot.CHEST);
+                case LEFT_LEG, RIGHT_LEG -> armorCovers(player.getItemBySlot(EquipmentSlot.LEGS), EquipmentSlot.LEGS)
+                        || armorCovers(player.getItemBySlot(EquipmentSlot.FEET), EquipmentSlot.FEET);
             };
             ModelPart part = part(covered ? armor : skin, region);
             for (MaimType type : MaimType.values()) {
@@ -90,6 +92,9 @@ public final class MaimRenderLayer extends RenderLayer<AbstractClientPlayer, Pla
                         light, OverlayTexture.NO_OVERLAY);
             }
         }
+    }
+    private static boolean armorCovers(ItemStack stack, EquipmentSlot slot) {
+        return stack.getItem() instanceof ArmorItem armor && armor.getEquipmentSlot() == slot;
     }
     private static void copyParts(PlayerModel<AbstractClientPlayer> from,
             PlayerModel<AbstractClientPlayer> to) {

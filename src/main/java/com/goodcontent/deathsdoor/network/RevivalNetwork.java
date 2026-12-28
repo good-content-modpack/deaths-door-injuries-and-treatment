@@ -9,14 +9,17 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.*;
 
 public final class RevivalNetwork {
-    private static final String PROTOCOL = "11";
+    private static final String PROTOCOL = "12";
     private static final Map<UUID, LastBodiesPacket> LAST_BODIES = new HashMap<>();
+    private static final Map<UUID, MaimSyncPacket> LAST_VISUALS = new HashMap<>();
+    private static final Map<UUID, BodyViewRows.Cache> ROWS = new HashMap<>();
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(RevivalMod.MOD_ID, "main"), () -> PROTOCOL,
             PROTOCOL::equals, PROTOCOL::equals);
     private static final BodyInspectionViews VIEWERS = new BodyInspectionViews();
     private RevivalNetwork() {}
-    public static void clear() { VIEWERS.clear(); LAST_BODIES.clear(); }
+    public static void clear() { VIEWERS.clear(); LAST_BODIES.clear(); LAST_VISUALS.clear(); ROWS.clear(); }
+    public static void forgetSubject(ServerPlayer player) { LAST_VISUALS.remove(player.getUUID()); ROWS.remove(player.getUUID()); }
     public static void forgetBodies(ServerPlayer viewer) { LAST_BODIES.remove(viewer.getUUID()); }
 
     // Track proximity to the site, not to the respawned owner's live entity.
@@ -26,9 +29,10 @@ public final class RevivalNetwork {
             owner.getLastDeathLocation().ifPresent(death -> online.add(new LastBodiesPacket.Body(
                     owner.getUUID(), death.dimension().location(), death.pos(), LastBodiesPacket.layers(owner))));
         }
+        var sites = new LastBodiesPacket.Sites(online);
         for (var viewer : players) {
             var id = viewer.getUUID();
-            var next = LastBodiesPacket.nearby(online, id, viewer.level().dimension().location(), viewer.getEyePosition());
+            var next = sites.nearby(id, viewer.level().dimension().location(), viewer.getEyePosition());
             if (next.bodies().isEmpty()) {
                 if (LAST_BODIES.remove(id) != null) send(viewer, next);
             } else if (!next.equals(LAST_BODIES.put(id, next))) send(viewer, next);
@@ -60,21 +64,23 @@ public final class RevivalNetwork {
         return VIEWERS.viewing(viewer.getUUID(), subject);
     }
     public static BodyView view(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot) {
-        return view(viewer, subject, snapshot, BodyViewRows.from(snapshot));
+        return view(viewer, subject, snapshot, ROWS.computeIfAbsent(subject.getUUID(), id -> new BodyViewRows.Cache()).get(snapshot));
     }
     private static BodyView view(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot, List<BodyView.RegionView> rows) {
         return new BodyView(subject.getUUID(), subject.getGameProfile().getName(),
                 snapshot.health(), snapshot.maxHealth(), snapshot.atDoor(),
                 (int) snapshot.healingLockTicks(), snapshot.traumaCount(),
-                snapshot.tuning().traumaLifetimeTicks(), snapshot.deathProbability(),
+                snapshot.tuning().traumaLifetimeTicks(), snapshot.injuryRiskPreview(),
                 snapshot.functionalMultiplier(), RevivalManager.treatmentSeconds(viewer),
                 rows, RevivalManager.isTreating(viewer, subject), RevivalManager.state(subject).heartbeatRemainingTicks(RevivalManager.now(subject)));
     }
-    public static void sendBody(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot) {
-        if (!canInspect(viewer, subject)) return;
+    public static boolean sendBody(ServerPlayer viewer, ServerPlayer subject, BodySnapshot snapshot) {
+        if (!canInspect(viewer, subject)) return false;
         VIEWERS.show(viewer.getUUID(), subject.getUUID());
         var packet = new StateSyncPacket(view(viewer, subject, snapshot), viewer == subject ? 0 : 1);
-        if (authorizedView(viewer, subject)) send(viewer, packet);
+        if (!authorizedView(viewer, subject)) return false;
+        send(viewer, packet);
+        return true;
     }
     public static void closeBody(ServerPlayer viewer) { VIEWERS.close(viewer.getUUID()); }
 
@@ -105,9 +111,13 @@ public final class RevivalNetwork {
         if (authorizedView(viewer, subject)) send(viewer, packet);
     }
     public static void sync(ServerPlayer player, BodySnapshot snapshot) {
-        var rows = BodyViewRows.from(snapshot);
+        var rows = ROWS.computeIfAbsent(player.getUUID(), id -> new BodyViewRows.Cache()).get(snapshot);
         send(player, new StateSyncPacket(view(player, player, snapshot, rows), 0));
-        CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> player), MaimSyncPacket.from(snapshot));
+        var visual = MaimSyncPacket.from(snapshot);
+        if (!visual.sameVisuals(LAST_VISUALS.get(player.getUUID()))) {
+            CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> player), visual);
+            LAST_VISUALS.put(player.getUUID(), visual);
+        }
         for (UUID viewerId : VIEWERS.viewersOf(player.getUUID())) {
             ServerPlayer viewer = player.server.getPlayerList().getPlayer(viewerId);
             if (viewer == null) { VIEWERS.close(viewerId, player.getUUID()); continue; }

@@ -32,6 +32,20 @@ public final class NativeCommitCorePureTest {
                 check(scopes.claimStore(item).write() == null, "Nested raw callback cannot reuse outer delegate/source budget");
             }
         }
+        try (var write = scopes.openWrite(actor, null, registry.current(), 14)) {
+            try (var delegate = scopes.openDelegate(actor, data, key)) {
+                try (var callback = scopes.openItem(actor, data, key, item, true, NativeStoreScope.Route.ASSIGN)) {
+                    check(scopes.claimStore(item).write() == null, "ASSIGN cannot inherit a SET admission");
+                }
+                try (var store = scopes.openItem(actor, data, key, item, true, NativeStoreScope.Route.SET)) {
+                    check(scopes.claimStore(item).write() != null, "ASSIGN does not steal pending SET admission");
+                }
+            }
+            try (var second = scopes.openDelegate(actor, data, key);
+                 var store = scopes.openItem(actor, data, key, item, true, NativeStoreScope.Route.SET)) {
+                check(scopes.claimStore(item).write() == null, "Sequential delegates cannot replay one native admission");
+            }
+        }
         check(scopes.depth() == 0, "All identity scopes unwind");
         RuntimeException original = new RuntimeException("native setter failure");
         try {
@@ -56,7 +70,12 @@ public final class NativeCommitCorePureTest {
                 providerCalls[0]++; throw new AssertionError("Unattested preparation invoked");
             }
         };
+        var abiOne = new HealthGate.Registry();
+        abiOne.install(new ResourceLocation("test", "abi_one"), HealthGate.ABI, provider);
+        check(abiOne.current() == provider && abiOne.currentPrimitive() == null,
+                "A dual-interface ABI1 observer cannot advertise ABI2 installation");
         var lease = registry.installPrimitive(new ResourceLocation("test", "primitive"), 2, provider);
+        check(registry.currentPrimitive() == provider, "Validated ABI2 installation is visible");
         check(lease.active() && !lease.recoveryEnabled(), "Owner installed but recovery NEVER enabled");
         reject(() -> registry.install(new ResourceLocation("test", "other"), 1, provider), "Single owner shared with ABI1");
         reject(() -> new HealthGate.Registry().installPrimitive(new ResourceLocation("test", "bad"), 1, provider), "ABI2 mismatch");

@@ -32,8 +32,12 @@ final class MaimSurface {
 
     // Native vanilla armor uses a 64x32 atlas. Helmet's outer hat is translated
     // to the existing head mark island; both arms/legs share vanilla armor UVs.
-    static float armorU(Region region, float u) {
-        return region == Region.HEAD && u >= .5f ? u - .5f : u;
+    static boolean outerHelmetTriangle(float a, float b, float c) {
+        return a >= .5f && b >= .5f && c >= .5f && (a > .5f || b > .5f || c > .5f);
+    }
+
+    static float armorU(Region region, float u, boolean outerHelmet) {
+        return region == Region.HEAD && outerHelmet ? u - .5f : u;
     }
 
     static float armorV(float v) { return v * .5f; }

@@ -109,6 +109,13 @@ public final class HealthGatePureTest {
         check(!body.commitHealing(40, 0) && body.atDoor(), "Denied positive cannot commit after lock");
         check(body.commitHealing(40, 1), "Actual funded positive remains eligible after lock");
         eq(HealthGate.positiveNativeBudget(10, 11), 1, "Exact integer budget is NOT arbitrarily nextDown'ed");
+        for (var kind : new HealthGate.WriteKind[]{HealthGate.WriteKind.DIRECT, HealthGate.WriteKind.UNKNOWN_INTERNAL}) {
+            var ordinary = new HealthGate.Sources.Origin(kind, 0, Float.NaN);
+            eq(HealthGate.classify(ordinary, Float.MIN_VALUE, 1, 1, sentinel).earnedBudget(), Math.nextDown(1d),
+                    "Direct/unknown earned budget cannot round above the raw paid gain");
+            eq(HealthGate.classify(ordinary, 10, 11, 10, sentinel).earnedBudget(), 1,
+                    "Direct/unknown budget uses the raw unclamped gain and preserves exact units");
+        }
         nativeBudgetOracle(Float.MIN_VALUE, 1);
         nativeBudgetOracle(0, Float.MIN_VALUE);
         nativeBudgetOracle(sentinel, 4);
@@ -139,6 +146,13 @@ public final class HealthGatePureTest {
             }
             check(sources.claim(other).kind() == HealthGate.WriteKind.DIRECT, "No source leakage to another entity");
             check(sources.claim(player).kind() == HealthGate.WriteKind.DIRECT, "Child close never re-arms parent");
+        }
+        try (var parent = sources.open(player, HealthGate.WriteKind.DEBUG_SETUP, 0, 16)) {
+            try (var descendant = sources.open(other, HealthGate.WriteKind.HEAL_CALL, 4)) {
+                check(sources.claim(player).kind() == HealthGate.WriteKind.DIRECT, "Inner write to outer subject is unscoped");
+                check(sources.claim(other).kind() == HealthGate.WriteKind.HEAL_CALL, "Inner reason remains its own");
+            }
+            check(sources.claim(player).kind() == HealthGate.WriteKind.DEBUG_SETUP, "Outer reason was not consumed by inner write");
         }
         eq(sources.depth(), 0, "Source scope unwound");
         var outer = sources.open(player, HealthGate.WriteKind.UNKNOWN_INTERNAL, 0);

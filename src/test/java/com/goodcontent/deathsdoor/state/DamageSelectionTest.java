@@ -23,6 +23,15 @@ class DamageSelectionTest {
         assertEquals(Region.RIGHT_LEG, DamageSelection.selectRegion(fall, Math.nextDown(1.0)));
         assertThrows(IllegalArgumentException.class, () -> DamageSelection.selectRegion(fall, 1));
     }
+    @Test void invalidAdjustedWeightsDoNotSelectAZeroWeightRegion() {
+        var above = new DamageSelection.Context(0, 40, false, false);
+        var suppressed = new DamageSelection.Weights(1, 0, 0, 0, 0, 2, 30, .45, .1);
+        var overflow = new DamageSelection.Weights(Double.MAX_VALUE / 2, 2, 0, 0, 3, 2, 30, .45, .1);
+        assertThrows(IllegalArgumentException.class, () -> DamageSelection.selectRegion(above, .2, suppressed));
+        assertThrows(IllegalArgumentException.class, () -> DamageSelection.selectRegion(above, .2, overflow));
+        assertEquals(Region.HEAD, DamageSelection.selectRegion(new DamageSelection.Context(0, 0, false, false), .2, suppressed));
+    }
+
     @Test void classificationHasExplicitOverridesTagsAndDeliberateUnknownFallback() {
         assertEquals(MaimType.BURNT, DamageSelection.selectType("custom:acid", Set.of("acid"), false, false, Map.of()));
         assertEquals(MaimType.BURNT, DamageSelection.selectType("custom:freeze", Set.of("freezing"), false, false, Map.of()));

@@ -158,12 +158,17 @@ public final class EpicInjuryGameTests {
             player = new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(), new GameProfile(UUID.randomUUID(), "epic-" + UUID.randomUUID().toString().substring(0, 8)));
             Connection connection = new Connection(PacketFlow.SERVERBOUND);
             channel = new io.netty.channel.embedded.EmbeddedChannel(connection);
-            player.server.getPlayerList().placeNewPlayer(connection, player);
-            player.setGameMode(GameType.SURVIVAL); player.setNoGravity(true); player.getFoodData().setFoodLevel(19);
-            var pos = helper.absolutePos(new net.minecraft.core.BlockPos(1, 3, 1));
-            player.setPos(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
-            patch = EpicFightCapabilities.getServerPlayerPatch(player);
-            require(patch != null, "Real Epic Fight player capability did not attach");
+            try {
+                player.server.getPlayerList().placeNewPlayer(connection, player);
+                player.setGameMode(GameType.SURVIVAL); player.setNoGravity(true); player.getFoodData().setFoodLevel(19);
+                var pos = helper.absolutePos(new net.minecraft.core.BlockPos(1, 3, 1));
+                player.setPos(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
+                patch = EpicFightCapabilities.getServerPlayerPatch(player);
+                require(patch != null, "Real Epic Fight player capability did not attach");
+            } catch (RuntimeException | Error failure) {
+                close(failure);
+                throw failure;
+            }
         }
         Pig pigAt(Vec3 pos) {
             Pig pig = EntityType.PIG.create(helper.getLevel());
@@ -172,11 +177,18 @@ public final class EpicInjuryGameTests {
         }
         void run(Runnable assertions) {
             helper.runAtTickTime(65, () -> {
-                try { assertions.run(); close(); helper.succeed(); }
-                catch (Throwable failure) { failure.printStackTrace(); close(); helper.fail(failure.toString()); }
+                Throwable failure = FixtureCleanup.attempt(null, assertions);
+                FixtureCleanup.report(helper, close(failure));
             });
         }
-        void close() { if (closed) return; closed = true; spawned.forEach(Entity::discard); player.server.getPlayerList().remove(player); player.discard(); channel.finishAndReleaseAll(); }
+        Throwable close(Throwable first) {
+            if (closed) return first;
+            closed = true;
+            for (Entity entity : spawned) first = FixtureCleanup.attempt(first, entity::discard);
+            return FixtureCleanup.attempt(first, () -> {
+                if (player.server.getPlayerList().getPlayers().contains(player)) player.server.getPlayerList().remove(player);
+            }, player::discard, channel::finishAndReleaseAll);
+        }
     }
     private static void require(boolean value, String message) { if (!value) throw new AssertionError(message); }
     private static void close(double actual, double expected, String message) { require(Math.abs(actual - expected) < .0001, message + ": expected " + expected + ", got " + actual); }

@@ -9,9 +9,12 @@ public final class InjuryToastClock {
         var mc = Minecraft.getInstance();
         var screen = mc.screen;
         boolean atDoor = mc.player != null && ClientRevivalState.get(mc.player.getUUID()).map(body -> body.atDoor()).orElse(false);
-        boolean blocked = atDoor || screen instanceof MendScreen || screen instanceof DeathScreen && ClientRevivalState.recap() != null;
+        boolean blocked = blocked(atDoor, screen instanceof MendScreen, screen instanceof DeathScreen);
         CLOCK.update(Util.getMillis(), blocked);
         return blocked;
+    }
+    static boolean blocked(boolean atDoor, boolean mendScreen, boolean deathScreen) {
+        return atDoor || mendScreen || deathScreen;
     }
     public static long now() { return CLOCK.now(Util.getMillis()); }
 }

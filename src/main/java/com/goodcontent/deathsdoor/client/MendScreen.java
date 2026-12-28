@@ -20,18 +20,17 @@ public final class MendScreen extends Screen {
         MendUi.observe(body);
     }
     public BodyView body() { return body; }
-    public void update(BodyView next) { body = next; MendUi.observe(next); updateButton(); }
+    public void update(BodyView next) { body = next; updateButton(MendUi.presentation(next)); }
     @Override protected void init() {
         panelWidth = Math.min(420, width - 20); panelHeight = Math.min(250, height - 20);
         left = (width - panelWidth) / 2; top = (height - panelHeight) / 2;
         int listX = left + 155;
         mend = addRenderableWidget(Button.builder(Component.literal("Mend"),
                 button -> MendUi.toggle(body)).bounds(listX, top + 22, panelWidth - 170, 20).build());
-        updateButton();
+        updateButton(MendUi.presentation(body));
     }
-    private void updateButton() {
+    private void updateButton(MendUi.Presentation view) {
         if (mend == null) return;
-        var view = MendUi.presentation(body);
         mend.setMessage(Component.literal(view.action()));
         mend.active = view.enabled();
         mend.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(view.status())));
@@ -62,13 +61,16 @@ public final class MendScreen extends Screen {
         int listX = left + 155, listY = top + 64, listWidth = panelWidth - 170;
         int listHeight = panelHeight - 107;
         graphics.drawString(font, "MAIMS", listX, listY - 13, MendUi.MUTED, false);
-        if (MendUi.maxScroll(body, listHeight) > 0)
+        var entries = MendUi.entries(body);
+        int maxScroll = MendUi.maxScroll(entries, listHeight);
+        if (maxScroll > 0)
             graphics.drawString(font, "Scroll ↕", listX + listWidth - font.width("Scroll ↕"),
                     listY - 13, MendUi.MUTED, false);
-        scroll = Math.min(scroll, MendUi.maxScroll(body, listHeight));
-        MendUi.renderList(graphics, font, body, listX, listY, listWidth, listHeight, scroll);
-        updateButton();
-        MendUi.progress(graphics, font, body, listX, top + panelHeight - 29, listWidth);
+        scroll = Math.min(scroll, maxScroll);
+        MendUi.renderList(graphics, font, entries, listX, listY, listWidth, listHeight, scroll);
+        var view = MendUi.presentation(body);
+        updateButton(view);
+        MendUi.progress(graphics, font, view, listX, top + panelHeight - 29, listWidth);
         super.render(graphics, mouseX, mouseY, partial);
     }
     @Override public boolean isPauseScreen() { return false; }

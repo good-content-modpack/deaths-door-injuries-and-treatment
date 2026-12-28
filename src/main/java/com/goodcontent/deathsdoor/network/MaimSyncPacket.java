@@ -6,14 +6,26 @@ import net.minecraftforge.network.NetworkEvent;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-/** Only active counts are sent to clients rendering another player's model. */
-public record MaimSyncPacket(UUID playerId, int[] counts) {
-    public MaimSyncPacket { counts = counts.clone(); }
+/** Active visual counts and the authoritative tracking-only Epic Fight arm factor. */
+public record MaimSyncPacket(UUID playerId, int[] counts, double armFactor) {
+    public MaimSyncPacket {
+        counts = counts.clone();
+        if (counts.length != Region.values().length * MaimType.values().length) throw new IllegalArgumentException("Invalid injury count layout");
+        for (int count : counts) if (count < 0 || count > 1_000_000) throw new IllegalArgumentException("Invalid injury count");
+        if (!Double.isFinite(armFactor) || armFactor < 0 || armFactor > 1)
+            throw new IllegalArgumentException("Invalid injury arm factor");
+    }
+    public MaimSyncPacket(UUID playerId, int[] counts) { this(playerId, counts, 1); }
+    @Override public int[] counts() { return counts.clone(); }
+
+    public boolean sameVisuals(MaimSyncPacket previous) {
+        return previous != null && armFactor == previous.armFactor && java.util.Arrays.equals(counts, previous.counts);
+    }
     public static MaimSyncPacket from(BodySnapshot snapshot) {
         int[] counts = new int[Region.values().length * MaimType.values().length];
         for (Maim maim : snapshot.activeMaims())
             counts[maim.region().ordinal() * MaimType.values().length + maim.type().ordinal()]++;
-        return new MaimSyncPacket(snapshot.playerId(), counts);
+        return new MaimSyncPacket(snapshot.playerId(), counts, 1 - snapshot.regionalReduction(Region.LEFT_ARM));
     }
     public static MaimSyncPacket empty(UUID playerId) {
         return new MaimSyncPacket(playerId, new int[Region.values().length * MaimType.values().length]);
@@ -24,6 +36,7 @@ public record MaimSyncPacket(UUID playerId, int[] counts) {
     public static void encode(MaimSyncPacket packet, FriendlyByteBuf buf) {
         buf.writeUUID(packet.playerId);
         for (int count : packet.counts) buf.writeVarInt(count);
+        buf.writeDouble(packet.armFactor);
     }
     public static MaimSyncPacket decode(FriendlyByteBuf buf) {
         UUID id = buf.readUUID();
@@ -33,7 +46,7 @@ public record MaimSyncPacket(UUID playerId, int[] counts) {
             if (counts[i] < 0 || counts[i] > 1_000_000)
                 throw new IllegalArgumentException("Invalid injury count");
         }
-        return new MaimSyncPacket(id, counts);
+        return new MaimSyncPacket(id, counts, buf.readDouble());
     }
     public static void handle(MaimSyncPacket packet, Supplier<NetworkEvent.Context> context) {
         context.get().enqueueWork(() -> com.goodcontent.deathsdoor.client.ClientRevivalState.acceptMaims(packet));

@@ -7,6 +7,10 @@ import java.util.function.Supplier;
 
 /** Modes: own state, open target view, death recap, update target view. */
 public record StateSyncPacket(BodyView view, int mode, DamageLedger.Summary damage) {
+    public StateSyncPacket { requireMode(mode); }
+    private static void requireMode(int mode) {
+        if (mode < 0 || mode > 3) throw new IllegalArgumentException("Unknown body view mode: " + mode);
+    }
     public StateSyncPacket(BodyView view, int mode) { this(view, mode, DamageLedger.Summary.empty()); }
     public static void encode(StateSyncPacket packet, FriendlyByteBuf buf) {
         BodyView.write(packet.view, buf); buf.writeVarInt(packet.mode);
@@ -17,6 +21,7 @@ public record StateSyncPacket(BodyView view, int mode, DamageLedger.Summary dama
     }
     public static StateSyncPacket decode(FriendlyByteBuf buf) {
         BodyView view = BodyView.read(buf); int mode = buf.readVarInt();
+        requireMode(mode);
         return new StateSyncPacket(view, mode, new DamageLedger.Summary(buf.readVarLong(),
                 buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readDouble(),
                 buf.readDouble(), buf.readDouble()));

@@ -32,8 +32,10 @@ public record BodySnapshot(UUID playerId, float health, float maxHealth, boolean
         return false;
     }
     public int count(Region region) { return (int) activeMaims.stream().filter(m -> m.region() == region).count(); }
-    /** Outside Door, report injury risk only so healthy players do not show skulls. */
-    public double deathProbability() { return BodyRules.deathProbability(activeMaims.size(), count(Region.HEAD), tuning, atDoor); }
+    /** The actual next accepted hit's death-roll probability. Outside the Door no roll is made. */
+    public double deathProbability() { return atDoor ? injuryRiskPreview() : 0; }
+    /** HUD severity: resting injuries omit the Door's baseline but still decorate the health bar. */
+    public double injuryRiskPreview() { return BodyRules.deathProbability(activeMaims.size(), count(Region.HEAD), tuning, atDoor); }
     public double functionalMultiplier() { return BodyRules.functionalMultiplier(traumaCount, tuning); }
     public double regionalReduction(Region region) {
         return switch(region) {

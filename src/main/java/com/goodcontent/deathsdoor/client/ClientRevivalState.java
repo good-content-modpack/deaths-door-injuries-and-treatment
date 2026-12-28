@@ -10,24 +10,33 @@ import net.minecraft.sounds.SoundEvents;
 import java.util.*;
 
 public final class ClientRevivalState {
-    private static final Map<UUID, BodyView> STATES = new HashMap<>();
+    private static BodyView ownBody;
     private static final Map<UUID, int[]> VISUALS = new HashMap<>();
+    private static final Map<UUID, Double> TRACKED_ARM_FACTORS = new HashMap<>();
     private static BodyView recap;
     private static DamageLedger.Summary recapDamage = DamageLedger.Summary.empty();
     private static boolean recapWasDead;
     private static int captureDelay = -1;
     private static String captureLabel;
     private ClientRevivalState() {}
-    public static Optional<BodyView> get(UUID id) { return Optional.ofNullable(STATES.get(id)); }
+    public static Optional<BodyView> get(UUID id) {
+        return Optional.ofNullable(ownBody != null && ownBody.playerId().equals(id) ? ownBody : null);
+    }
     public static int count(UUID id, Region region, MaimType type) {
         int[] counts = VISUALS.get(id);
         return counts == null ? 0 : counts[region.ordinal() * MaimType.values().length + type.ordinal()];
     }
     public static BodyView recap() { return recap; }
     public static DamageLedger.Summary recapDamage() { return recapDamage; }
+    public static double trackedArmFactor(UUID id) { return TRACKED_ARM_FACTORS.getOrDefault(id, 1.); }
     public static void acceptMaims(MaimSyncPacket packet) {
-        if (Arrays.stream(packet.counts()).allMatch(count -> count == 0)) VISUALS.remove(packet.playerId());
-        else VISUALS.put(packet.playerId(), packet.counts().clone());
+        if (packet.armFactor() == 1) TRACKED_ARM_FACTORS.remove(packet.playerId());
+        else TRACKED_ARM_FACTORS.put(packet.playerId(), packet.armFactor());
+        updateVisuals(packet.playerId(), packet.counts());
+    }
+    private static void updateVisuals(UUID id, int[] counts) {
+        if (Arrays.stream(counts).allMatch(count -> count == 0)) VISUALS.remove(id);
+        else VISUALS.put(id, counts.clone());
     }
     public static void accept(StateSyncPacket packet) {
         Minecraft mc = Minecraft.getInstance();
@@ -35,24 +44,37 @@ public final class ClientRevivalState {
         if (packet.mode() == 2) {
             recap = body; recapDamage = packet.damage(); recapWasDead = false; return;
         }
-        BodyView previous = STATES.put(body.playerId(), body);
-        if (mc.player != null && mc.player.getUUID().equals(body.playerId())) RevivalHud.syncHeartbeat(body);
+        if (packet.mode() == 1 || packet.mode() == 3) {
+            MendScreen current = mc.screen instanceof MendScreen screen ? screen : null;
+            UUID observed = current == null ? null : current.body().playerId();
+            if (body.playerId().equals(observed)) {
+                playInjuryCue(mc, current.body(), body);
+                current.update(body);
+            } else if (packet.mode() == 1) {
+                // An initial view is a baseline, not newly observed damage.
+                mc.setScreen(new MendScreen(body));
+            }
+            return;
+        }
+        if (mc.player == null || !mc.player.getUUID().equals(body.playerId())) return;
+        BodyView previous = get(body.playerId()).orElse(null);
+        ownBody = body;
+        RevivalHud.syncHeartbeat(body);
         int[] counts = new int[Region.values().length * MaimType.values().length];
         for (Region region : Region.values())
             for (MaimType type : MaimType.values())
                 counts[region.ordinal() * MaimType.values().length + type.ordinal()] = body.region(region).count(type);
-        acceptMaims(new MaimSyncPacket(body.playerId(), counts));
-        if (previous != null && body.regions().stream().mapToInt(BodyView.RegionView::total).sum()
-                > previous.regions().stream().mapToInt(BodyView.RegionView::total).sum()
-                && InjuryClientConfig.SOUND.get() && mc.player != null)
+        updateVisuals(body.playerId(), counts);
+        playInjuryCue(mc, previous, body);
+    }
+    static boolean newlyObservedInjuries(BodyView previous, BodyView next) {
+        return previous != null && previous.playerId().equals(next.playerId())
+                && next.regions().stream().mapToInt(BodyView.RegionView::total).sum()
+                    > previous.regions().stream().mapToInt(BodyView.RegionView::total).sum();
+    }
+    private static void playInjuryCue(Minecraft mc, BodyView previous, BodyView next) {
+        if (newlyObservedInjuries(previous, next) && InjuryClientConfig.SOUND.get() && mc.player != null)
             mc.player.playSound(SoundEvents.ANVIL_LAND, .12f, .7f);
-        if (packet.mode() == 1) {
-            if (mc.screen instanceof MendScreen screen && screen.body().playerId().equals(body.playerId()))
-                screen.update(body);
-            else mc.setScreen(new MendScreen(body));
-        }
-        if (packet.mode() == 3 && mc.screen instanceof MendScreen screen
-                && screen.body().playerId().equals(body.playerId())) screen.update(body);
     }
     public static void control(UiControlPacket packet) {
         Minecraft mc = Minecraft.getInstance();
@@ -68,7 +90,7 @@ public final class ClientRevivalState {
                 if (mc.player != null) mc.setScreen(new InventoryScreen(mc.player));
             }
             case "capture" -> {
-                captureLabel = packet.text().replaceAll("[^a-zA-Z0-9_-]", "_");
+                captureLabel = reviewCaptureName(packet.text(), UUID.randomUUID());
                 captureDelay = Math.max(2, Math.min(200, packet.delay()));
             }
             case "failed-proc" -> {
@@ -80,7 +102,6 @@ public final class ClientRevivalState {
                 try { subject = UUID.fromString(packet.text()); }
                 catch (IllegalArgumentException malformed) { return; }
                 if (mc.player != null && mc.player.getUUID().equals(subject)) return;
-                STATES.remove(subject);
                 if (mc.screen instanceof MendScreen screen && screen.body().playerId().equals(subject)) {
                     mc.setScreen(null);
                     if (mc.player != null) mc.player.displayClientMessage(
@@ -97,21 +118,26 @@ public final class ClientRevivalState {
         }
     }
     public static void tick(Minecraft mc) {
-        if (mc.player == null) { STATES.clear(); VISUALS.clear(); return; }
+        if (mc.player == null) { ownBody = null; VISUALS.clear(); TRACKED_ARM_FACTORS.clear(); return; }
         if ((recap != null || ClientLifeRecords.latest() != null) && !mc.player.isAlive()) recapWasDead = true;
         if (recapWasDead && mc.player.isAlive() && !DeathSpectatorHud.retainingRecap()) {
             recap = null; recapDamage = DamageLedger.Summary.empty(); recapWasDead = false;
             ClientLifeRecords.clear(); DeathRecapOverlay.reset();
         }
         if (captureDelay >= 0 && --captureDelay == 0) {
-            Screenshot.grab(mc.gameDirectory, captureLabel + ".png", mc.getMainRenderTarget(),
+            Screenshot.grab(mc.gameDirectory, captureLabel, mc.getMainRenderTarget(),
                     message -> System.out.println("INJURY_GUI_CAPTURE " + message.getString()));
             captureDelay = -1;
+            captureLabel = null;
         }
+    }
+    static String reviewCaptureName(String label, UUID localId) {
+        String bounded = label.substring(0, Math.min(40, label.length())).replaceAll("[^a-zA-Z0-9_-]", "_");
+        return "deathsdoor-review-" + bounded + "-" + localId + ".png";
     }
     public static void clear() {
         DeathSpectatorHud.stop();
-        STATES.clear(); VISUALS.clear(); recap = null;
+        ownBody = null; VISUALS.clear(); TRACKED_ARM_FACTORS.clear(); recap = null;
         recapDamage = DamageLedger.Summary.empty(); recapWasDead = false;
         captureDelay = -1; captureLabel = null; MendUi.clear(); RevivalHud.reset();
         ClientLifeRecords.clear(); DeathRecapOverlay.reset();

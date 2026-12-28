@@ -22,6 +22,11 @@ public record BodyView(UUID playerId, String name, float health, float maxHealth
     }
     public BodyView {
         regions = List.copyOf(regions);
+        var order = Region.values();
+        if (regions.size() != order.length) throw new IllegalArgumentException("Invalid injury region count");
+        for (int i = 0; i < order.length; i++) {
+            if (regions.get(i).region() != order[i]) throw new IllegalArgumentException("Invalid injury region order");
+        }
         if (heartbeatRemainingTicks < 0 || heartbeatRemainingTicks > 600) throw new IllegalArgumentException("Invalid heartbeat window");
     }
     public RegionView region(Region region) { return regions.get(region.ordinal()); }

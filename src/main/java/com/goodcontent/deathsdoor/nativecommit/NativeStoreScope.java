@@ -61,7 +61,11 @@ public final class NativeStoreScope {
     public Scope openDelegate(Object actor, Object data, Object key) {
         Objects.requireNonNull(actor, "actor"); Objects.requireNonNull(data, "data"); Objects.requireNonNull(key, "key");
         Scope parent = stack.get().peek();
-        WriteBinding write = parent != null && parent.type == 0 && parent.actor == actor ? parent.write : null;
+        WriteBinding write = null;
+        if (parent != null && parent.type == 0 && !parent.claimed && parent.actor == actor) {
+            parent.claimed = true;
+            write = parent.write;
+        }
         return push(new Scope(1, write, actor, data, key, null));
     }
     public Scope openItem(Object actor, Object data, Object key, Object item, boolean serverHealth, Route route) {
@@ -69,7 +73,7 @@ public final class NativeStoreScope {
         Objects.requireNonNull(key, "key"); Objects.requireNonNull(item, "item"); Objects.requireNonNull(route, "route");
         Scope parent = stack.get().peek();
         WriteBinding write = null;
-        if (parent != null && parent.type == 1 && !parent.claimed && parent.actor == actor
+        if (route == Route.SET && parent != null && parent.type == 1 && !parent.claimed && parent.actor == actor
                 && parent.data == data && parent.key == key) {
             parent.claimed = true; write = parent.write;
         }

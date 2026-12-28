@@ -34,10 +34,13 @@ public final class DeathSpectatorHud {
     static boolean retainingRecap() { return cause != null || key != null; }
     public static void start(String binding, Vec3 push) {
         key = binding;
+        relocate = false;
+        notice = "";
         impulse = push;
     }
     public static void stop() {
         cause = key = null;
+        relocate = false;
         notice = "";
         impulse = Vec3.ZERO;
         if (records != null && Minecraft.getInstance().screen == records) Minecraft.getInstance().setScreen(null);
@@ -55,15 +58,23 @@ public final class DeathSpectatorHud {
     }
     @SubscribeEvent public static void key(InputEvent.Key event) {
         var mc = Minecraft.getInstance();
-        if (key == null || mc.screen != null || mc.player == null || !mc.player.isSpectator()
-                || event.getAction() != GLFW.GLFW_PRESS || ClientLifeRecords.latest() == null
-                || !mc.options.keyInventory.matches(event.getKey(), event.getScanCode())) return;
+        if (event.getAction() == GLFW.GLFW_PRESS && mc.options.keyInventory.matches(event.getKey(), event.getScanCode())) openDetails(mc);
+    }
+    @SubscribeEvent public static void mouse(InputEvent.MouseButton.Pre event) {
+        var mc = Minecraft.getInstance();
+        if (event.getAction() == GLFW.GLFW_PRESS && mc.options.keyInventory.matchesMouse(event.getButton()) && openDetails(mc))
+            event.setCanceled(true);
+    }
+    private static boolean openDetails(Minecraft mc) {
+        if (key == null || mc.screen != null || mc.player == null || !mc.player.isSpectator() || ClientLifeRecords.latest() == null) return false;
         records = DeathRecapOverlay.spectatorRecords();
         mc.setScreen(records);
+        return true;
     }
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void reserveHud(RenderGuiOverlayEvent.Pre event) {
-        if (key == null) return;
+        var player = Minecraft.getInstance().player;
+        if (key == null || player == null || !player.isSpectator()) return;
         var id = event.getOverlay().id();
         if (id.equals(VanillaGuiOverlay.HOTBAR.id()) || id.equals(VanillaGuiOverlay.ITEM_NAME.id())
                 || id.equals(VanillaGuiOverlay.PLAYER_HEALTH.id()) || id.equals(VanillaGuiOverlay.ARMOR_LEVEL.id())

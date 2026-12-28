@@ -1,5 +1,6 @@
 {
   "hud.deaths_door.maimed": "Maimed",
+  "hud.deaths_door.injury_risk_preview": "Injury contribution to Door risk: %s%%",
   "item.deaths_door.balm": "Balm",
   "item.deaths_door.soocher": "Soocher",
   "subtitles.deaths_door.downed_whisper": "A life tether whispers",

@@ -8,12 +8,21 @@ import os
 from pathlib import Path
 import signal
 import shutil
-import socket
 import subprocess
+import tempfile
 import time
+from review_display import make_authority, xvfb_command, wait_unix_display
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ('WITH_MAX', 'NO_MAX', 'DISABLE', 'absent')
+
+
+def provider_paths(root, staged):
+    if staged is not None and not staged.strip():
+        raise ValueError('BC_CUSTOM_MOD_JAR_DIR must not be blank')
+    pins = {'auto-fading-survival-hud': '1.0.0', 'hud-notification-library': '1.0.1'}
+    return [(root.parent / repo / 'build/libs' if staged is None else root / staged) / f'{repo}-{version}.jar'
+            for repo, version in pins.items()]
 
 
 def source_identity():
@@ -23,9 +32,9 @@ def source_identity():
         path = ROOT / os.fsdecode(name)
         digest.update(name + b'\0')
         digest.update(path.read_bytes() if path.is_file() else b'<missing>')
-    for repo in ('auto-fading-survival-hud', 'hud-notification-library'):
-        artifact = ROOT.parent / repo / 'build' / 'libs' / (repo + '-1.0.0.jar')
-        digest.update(artifact.read_bytes())
+    for artifact in provider_paths(ROOT, os.environ.get('BC_CUSTOM_MOD_JAR_DIR')):
+        digest.update(os.fsencode(artifact) + b'\0')
+        digest.update(hashlib.sha256(artifact.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -78,10 +87,12 @@ def main():
     parser.add_argument('--forge-version', default='47.4.22')
     parser.add_argument('--display', type=int, default=394)
     args = parser.parse_args()
-    output = ROOT / 'build' / 'heart-review-control'
-    output.mkdir(parents=True, exist_ok=True)
+    attempts = ROOT / 'build' / 'heart-review-control' / 'review-attempts'
+    attempts.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix='heart-review-', dir=attempts))
     temporary = output / 'tmp'
-    temporary.mkdir(exist_ok=True)
+    temporary.mkdir()
+    print('HEART_REVIEW_ATTEMPT', output, flush=True)
     # Canonical lockf protocol; bounded waiting does not launch competing cache consumers.
     with open('/home/dev/.worklane/forge-cache.lock', 'a+') as lock:
         deadline = time.monotonic() + 900
@@ -95,28 +106,21 @@ def main():
                 time.sleep(2)
         xvfb = child = None
         with (output / 'xvfb.log').open('w') as xlog:
+            authority = make_authority(temporary, args.display)
             try:
-                xvfb = subprocess.Popen(['unshare', '-Ur', 'Xvfb', ':' + str(args.display),
-                    '-screen', '0', '1920x1080x24', '-nolisten', 'unix', '-nolock',
-                    '-listen', 'tcp', '-ac', '-noreset'], stdout=xlog, stderr=subprocess.STDOUT,
-                    start_new_session=True)
-                for _ in range(50):
-                    if xvfb.poll() is not None:
-                        raise RuntimeError('Xvfb exited; inspect build/heart-review-control/xvfb.log')
-                    try:
-                        with socket.create_connection(('127.0.0.1', 6000 + args.display), timeout=.2):
-                            break
-                    except OSError:
-                        time.sleep(.1)
-                else:
-                    raise RuntimeError('Xvfb did not become ready')
-                env = dict(os.environ, DISPLAY='127.0.0.1:' + str(args.display), TMPDIR=str(temporary),
+                xvfb = subprocess.Popen(xvfb_command(args.display, authority), stdout=xlog,
+                    stderr=subprocess.STDOUT, start_new_session=True)
+                wait_unix_display(xvfb, args.display)
+                env = dict(os.environ, DISPLAY=':' + str(args.display), XAUTHORITY=str(authority), TMPDIR=str(temporary),
                            LIBGL_ALWAYS_SOFTWARE='1', JAVA_TOOL_OPTIONS='-XX:ActiveProcessorCount=4 -Dmixin.debug.countInjections=true -Djava.io.tmpdir=' + str(temporary))
                 identity = source_identity()
                 print('Review input SHA-256:', identity, flush=True)
                 for number, profile in enumerate(PROFILES if args.profile == 'all' else (args.profile,)):
                     if number:
-                        # Give queued peers an acquisition opportunity without interrupting an active profile.
+                        # Do not hold the fixed display across a lock handoff. A queued peer may use it.
+                        stop(xvfb); xvfb = None
+                        authority.unlink(missing_ok=True)
+                        reap_owned_children()
                         fcntl.lockf(lock, fcntl.LOCK_UN)
                         time.sleep(5)
                         deadline = time.monotonic() + 1200
@@ -127,6 +131,11 @@ def main():
                                 if time.monotonic() > deadline: raise RuntimeError('Profile lock wait exceeded twenty minutes')
                                 time.sleep(2)
                         if source_identity() != identity: raise RuntimeError('Inputs changed while yielding the Forge lock')
+                        authority = make_authority(temporary, args.display)
+                        xvfb = subprocess.Popen(xvfb_command(args.display, authority), stdout=xlog,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+                        wait_unix_display(xvfb, args.display)
+                        env['XAUTHORITY'] = str(authority)
                     game = ROOT / ('build/heart-review-' + profile)
                     if game.exists(): shutil.rmtree(game)  # this runner's declared disposable fixture only
                     logpath = output / (profile + '.log')
@@ -150,7 +159,9 @@ def main():
                 try: stop(child)
                 finally:
                     try: stop(xvfb)
-                    finally: reap_owned_children()
+                    finally:
+                        authority.unlink(missing_ok=True)
+                        reap_owned_children()
 
 
 if __name__ == '__main__':

@@ -35,6 +35,6 @@ public record DeathRecapLayout(int x, int width, int contentTop, int contentBott
     }
     public boolean hintIntersectsViewport(int scroll, int height) {
         int y = contentTop + hintTop - clampScroll(scroll);
-        return height > 0 && y < contentBottom && y + height > contentTop;
+        return viewportHeight() > 0 && height > 0 && y < contentBottom && y + height > contentTop;
     }
 }

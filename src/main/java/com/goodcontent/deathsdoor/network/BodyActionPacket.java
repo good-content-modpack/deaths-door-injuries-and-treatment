@@ -27,7 +27,7 @@ public record BodyActionPacket(UUID subject, int action) {
                 return;
             }
             var subject = viewer.server.getPlayerList().getPlayer(packet.subject);
-            if (subject == null || !RevivalNetwork.canInspect(viewer, subject)) return;
+            if (subject == null) return; // Manager owns the authoritative reach/view and rejection policy.
             if (packet.action == OPEN_MEND) RevivalManager.openBody(viewer, subject);
             else RevivalManager.startTreatment(viewer, subject);
         });

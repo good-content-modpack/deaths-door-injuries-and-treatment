@@ -29,6 +29,21 @@ class LastBodiesPacketTest {
         assertTrue(LastBodiesPacket.nearby(online, viewer, NETHER, eye).bodies().isEmpty());
     }
 
+    @Test void indexedLookupMatchesAnUnindexedScanAcrossNegativeAndVerticalCellBoundaries() {
+        var rng = new java.util.Random(4912);
+        var online = new java.util.ArrayList<LastBodiesPacket.Body>();
+        for (int i = 0; i < 1800; ++i) online.add(new LastBodiesPacket.Body(new UUID(0, i),
+                i % 3 == 0 ? NETHER : OVERWORLD, new BlockPos(rng.nextInt(320) - 160, rng.nextInt(190) - 64, rng.nextInt(320) - 160), 1));
+        var index = new LastBodiesPacket.Sites(online);
+        for (var at : List.of(new Vec3(-.1, -.1, -.1), new Vec3(0, 64.5, 63.5), new Vec3(-64, 0, 128))) {
+            for (var dimension : List.of(OVERWORLD, NETHER)) {
+                var expected = online.stream().filter(site -> site.dimension().equals(dimension)
+                    && site.pos().distToCenterSqr(at) <= LastBodiesPacket.RANGE * LastBodiesPacket.RANGE).toList();
+                assertEquals(expected, index.nearby(viewer, dimension, at).bodies());
+            }
+        }
+    }
+
     @Test void rejectsCountsBeforeReadingBodyData() {
         for (int count : new int[]{-1, 1, LastBodiesPacket.MAX_BODIES + 1}) {
             var buf = new FriendlyByteBuf(Unpooled.buffer());

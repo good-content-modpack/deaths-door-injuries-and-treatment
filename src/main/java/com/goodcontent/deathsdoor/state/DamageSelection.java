@@ -49,6 +49,7 @@ public final class DamageSelection {
         if (!Double.isFinite(roll) || roll < 0 || roll >= 1) throw new IllegalArgumentException("Roll must be in [0,1)");
         Map<Region, Double> distribution = regionWeights(context, weights);
         double total = distribution.values().stream().mapToDouble(Double::doubleValue).sum();
+        if (!Double.isFinite(total) || total <= 0) throw new IllegalArgumentException("Adjusted region distribution must have finite positive weight");
         double remaining = roll * total;
         Region last = Region.TORSO;
         for (Region region : Region.values()) {

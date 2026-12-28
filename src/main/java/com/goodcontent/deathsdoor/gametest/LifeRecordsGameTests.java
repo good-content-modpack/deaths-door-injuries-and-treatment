@@ -31,6 +31,16 @@ public final class LifeRecordsGameTests {
             f.player.getFoodData().setFoodLevel(19);
             f.player.eat(helper.getLevel(), Items.APPLE.getDefaultInstance());
             f.player.eat(helper.getLevel(), Items.APPLE.getDefaultInstance());
+            require(f.record().value(LifeMetric.HUNGER_RESTORED) == 1, "Full-hunger apple adds no credit");
+            f.player.getFoodData().setFoodLevel(19);
+            var cake = helper.absolutePos(new net.minecraft.core.BlockPos(2, 2, 2));
+            helper.getLevel().setBlockAndUpdate(cake.below(), Blocks.STONE.defaultBlockState());
+            helper.getLevel().setBlockAndUpdate(cake, Blocks.CAKE.defaultBlockState());
+            var hit = new net.minecraft.world.phys.BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(cake),
+                    net.minecraft.core.Direction.UP, cake, false);
+            require(helper.getLevel().getBlockState(cake).use(helper.getLevel(), f.player, net.minecraft.world.InteractionHand.MAIN_HAND, hit)
+                    .consumesAction(), "Native cake bite must complete");
+            require(f.record().value(LifeMetric.HUNGER_RESTORED) == 2, "Native cake at hunger 19 must add exactly one point");
             f.player.getFoodData().setFoodLevel(5); // Unrelated setter is not food restoration.
             f.player.awardStat(Stats.CUSTOM.get(Stats.MOB_KILLS), 2);
             f.player.awardStat(Stats.BLOCK_MINED.get(Blocks.STONE), 3);
@@ -42,7 +52,7 @@ public final class LifeRecordsGameTests {
             LifeRecap recap = f.record().latest();
             require(recap != null && !recap.partial(), "New player must track a full first life");
             require(recap.value(LifeMetric.XP_LEVEL) == 37, "XP maximum was not captured before native death clearing");
-            require(recap.value(LifeMetric.HUNGER_RESTORED) == 1, "Food must count actual positive clamped hunger, not nutrition or setters");
+            require(recap.value(LifeMetric.HUNGER_RESTORED) == 2, "Food must count actual positive clamped hunger, not nutrition or setters");
             require(recap.value(LifeMetric.MOB_KILLS) == 2 && recap.value(LifeMetric.BLOCKS_MINED) == 3, "Native committed stat increments lost");
             require(Math.abs(recap.value(LifeMetric.HP_LOST) - 12) < .001, "Lethal accepted HP must be clipped and counted exactly once, excluding absorption and setter resets; observed=" + recap.value(LifeMetric.HP_LOST) + "; damage=" + DamageLedger.snapshot(f.player));
             LifeRecords.finalDeath(f.player);
@@ -66,9 +76,8 @@ public final class LifeRecordsGameTests {
             UUID firstId = first.lifeId();
             ServerPlayer next = f.cloneFixture();
             next.setGameMode(GameType.SURVIVAL);
-            LifeRecords.registerArenaEligibility(player -> player == f.player);
-            try { RevivalManager.clonePlayer(f.player, next, true); }
-            finally { LifeRecords.registerArenaEligibility(player -> false); }
+            LifeRecords.withArenaFixture(f.player, true, true,
+                    () -> RevivalManager.clonePlayer(f.player, next, true));
             require(!f.record().lifeId().equals(firstId), "Arena membership after world death suppressed next life");
             UUID secondId = f.record().lifeId();
             ServerPlayer dimensionClone = f.cloneFixture();
@@ -101,19 +110,18 @@ public final class LifeRecordsGameTests {
                 f.player.hurt(f.player.damageSources().fellOutOfWorld(), 100);
                 require(!RevivalManager.isFinalized(f.player) && f.record().latest() == null, "Canceled death finalized a life");
             } finally { MinecraftForge.EVENT_BUS.unregister(cancellation); }
-            LifeRecords.registerArenaEligibility(player -> player.getUUID().equals(f.player.getUUID()));
-            try {
+            LifeRecords.withArenaFixture(f.player, true, true, () -> {
                 LifeRecords.add(f.player, LifeMetric.MOB_KILLS, 100);
                 f.player.invulnerableTime = 0; f.player.hurt(f.player.damageSources().fellOutOfWorld(), 100);
                 require(f.record().latest() == null && f.record().lifeId().equals(id), "Contained Arena death finalized the world life");
                 CompoundTag saved = LifeRecordsData.get(f.player.server).save(new CompoundTag());
                 require(LifeRecordsData.load(saved).find(f.player.getUUID()).lifeId().equals(id), "Arena life marker was not durable");
-                ServerPlayer respawn = f.cloneFixture();
-                LifeRecords.registerArenaEligibility(player -> false);
-                RevivalManager.clonePlayer(f.player, respawn, true);
-                require(f.record().lifeId().equals(id), "Arena native death clone changed life ID after Arena membership cleared");
-                RevivalManager.logout(respawn);
-            } finally { LifeRecords.registerArenaEligibility(player -> false); }
+            });
+            ServerPlayer respawn = f.cloneFixture();
+            LifeRecords.withArenaFixture(f.player, false, false,
+                    () -> RevivalManager.clonePlayer(f.player, respawn, true));
+            require(f.record().lifeId().equals(id), "Arena native death clone changed life ID after Arena membership cleared");
+            RevivalManager.logout(respawn);
         });
     }
     @GameTest(template = "empty", timeoutTicks = 150)
@@ -218,9 +226,9 @@ public final class LifeRecordsGameTests {
                             "Already-Door final sentinel added phantom HP loss or duplicate entry");
                         require(recap.cards().stream().anyMatch(c -> c.metric() == LifeMetric.HP_LOST && c.badges().contains(LifeRecap.Badge.MILESTONE)),
                             "Fivefull20HP entry losses failed to attain100HP milestone");
-                        f.cleanup(); helper.succeed();
                     }
-                } catch (Throwable failure) { f.cleanup(); helper.fail(failure.toString()); }
+                } catch (RuntimeException | Error failure) { f.finish(failure); return; }
+                if (entry == 4) f.finish(null);
             });
         }
     }
@@ -229,6 +237,7 @@ public final class LifeRecordsGameTests {
         final GameTestHelper helper; final ServerPlayer player; final EmbeddedChannel channel;
         final List<EmbeddedChannel> cloneChannels = new ArrayList<>();
         final List<ServerPlayer> clones = new ArrayList<>();
+        private boolean finished;
         Fixture(GameTestHelper helper, boolean partial) {
             this.helper = helper;
             UUID uuid = UUID.randomUUID();
@@ -252,14 +261,17 @@ public final class LifeRecordsGameTests {
         LifeRecord record() { return LifeRecordsData.get(player.server).find(player.getUUID()); }
         void run(Runnable checks) {
             helper.runAtTickTime(65, () -> {
-                try { checks.run(); cleanup(); helper.succeed(); }
-                catch (Throwable failure) { failure.printStackTrace(); cleanup(); helper.fail(failure.toString()); }
+                Throwable failure = FixtureCleanup.attempt(null, checks);
+                finish(failure);
             });
         }
-        void cleanup() {
-            clones.forEach(clone -> { RevivalManager.logout(clone); clone.discard(); });
-            cloneChannels.forEach(EmbeddedChannel::finishAndReleaseAll);
-            player.server.getPlayerList().remove(player); player.discard(); channel.finishAndReleaseAll();
+        void finish(Throwable failure) {
+            if (finished) return;
+            finished = true;
+            for (var clone : clones) failure = FixtureCleanup.attempt(failure, () -> RevivalManager.logout(clone), clone::discard);
+            for (var wire : cloneChannels) failure = FixtureCleanup.attempt(failure, wire::finishAndReleaseAll);
+            failure = FixtureCleanup.attempt(failure, () -> player.server.getPlayerList().remove(player), player::discard, channel::finishAndReleaseAll);
+            FixtureCleanup.report(helper, failure);
         }
     }
 }

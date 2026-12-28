@@ -27,6 +27,7 @@ java {
 val mantleNative by configurations.creating { isTransitive = false }
 val epicNative by configurations.creating { isTransitive = false }
 val epicFight = "curse.maven:epic-fight-mod-405076:10509594"
+val includeEpicNative = providers.gradleProperty("injuryEpicTests").orNull == "true"
 val mantleCoordinate = "curse.maven:mantle-74924:9446748"
 val heartProfile = providers.gradleProperty("injuryHeartProfile").orNull
 require(heartProfile == null || heartProfile in setOf("WITH_MAX", "NO_MAX", "DISABLE", "absent")) {
@@ -77,6 +78,8 @@ minecraft {
         create("injuryVisual") {
             parent(baseClient)
             workingDirectory(project.file(if (heartProfile == null) "build/injury-visual" else "build/heart-review-$heartProfile"))
+            property("deathsdoor.client.allowReviewControls", "true")
+            args("--mixin.config", "deaths_door.injury-review.mixins.json")
             if (heartProfile != null) {
                 property("injury.review.hearts", heartProfile)
                 args("--username", "HeartReview", "--mixin.config", "deaths_door.heart-review.mixins.json")
@@ -90,6 +93,7 @@ minecraft {
             workingDirectory(project.file("build/injury-helper"))
             args("--username", "InjuryHelper", "--width", "1280", "--height", "720")
             property("injury.review.helper", "true")
+            property("deathsdoor.client.allowReviewControls", "true")
             mods { create("deaths_door_review_support") { source(injuryVisual) } }
         }
         create("server") { arg("--nogui") }
@@ -131,8 +135,7 @@ dependencies {
     minecraft("net.minecraftforge:forge:${property("minecraft_version")}-${property("forge_version")}")
     compileOnly(files(survivalHudJar))
     compileOnly(files(noticeJar))
-    add(injuryVisual.runtimeOnlyConfigurationName,
-        fg.deobf("goodcontent.notices:hud-notification-library:1.0.1"))
+    runtimeOnly(fg.deobf("goodcontent.notices:hud-notification-library:1.0.1"))
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
     compileOnly(annotationProcessor("io.github.llamalad7:mixinextras-common:0.5.4")!!)
     val extras = implementation(jarJar("io.github.llamalad7:mixinextras-forge:[0.5.4,0.6.0)")!!)!!
@@ -141,7 +144,7 @@ dependencies {
     add(injuryVisual.annotationProcessorConfigurationName, "io.github.llamalad7:mixinextras-common:0.5.4")
     compileOnly(fg.deobf(epicFight))
     // Opt-in repository-local compatibility verification; not a pack test or deployment.
-    if (providers.gradleProperty("injuryEpicTests").orNull == "true") {
+    if (includeEpicNative) {
         runtimeOnly(fg.deobf(epicFight))
     }
     if (providers.gradleProperty("injuryVisualHud").orNull != "false") {
@@ -191,6 +194,7 @@ tasks.named<Jar>("jarJar") {
 }
 
 tasks.named<Jar>("jar") {
+    destinationDirectory.set(layout.buildDirectory.dir("intermediate-jars"))
     dependsOn(tasks.named("compileJava"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from(generatedRefmap) { rename { "deaths_door.refmap.json" } }
@@ -209,33 +213,35 @@ val verifyRuntimeRefmap by tasks.registering {
         val expected = mapOf(
             "ToastClockMixin" to mapOf(
                 "net.minecraft.client.gui.components.toasts.ToastComponent\$ToastInstance" to "net/minecraft/client/gui/components/toasts/ToastComponent\$ToastInstance",
-                "Lnet/minecraft/Util;getMillis()J" to "m_137550_", "render" to "m_280442_"),
-            "ServerDeathMixin" to mapOf("die" to "m_6667_"),
-            "LifePlacementMixin" to mapOf("place" to "m_40576_"),
-            "LifeNativeStatsMixin" to mapOf("setValue" to "m_6085_"),
-            "LifeNativePlayerMixin" to mapOf("eat" to "m_5584_", "giveExperiencePoints" to "m_6756_", "giveExperienceLevels" to "m_6749_"),
-            "LifeNativeServerPlayerMixin" to mapOf("setExperienceLevels" to "m_9174_", "setExperiencePoints" to "m_8985_",
-                "setGameMode" to "m_143403_", "giveExperienceLevels" to "m_6749_"),
-            "DeathCauseAccessor" to mapOf("causeOfDeath" to "f_95907_"),
+                "Lnet/minecraft/Util;getMillis()J" to "Lnet/minecraft/Util;m_137550_()J", "render" to "Lnet/minecraft/client/gui/components/toasts/ToastComponent\$ToastInstance;m_280442_(ILnet/minecraft/client/gui/GuiGraphics;)Z"),
+            "ServerDeathMixin" to mapOf("die" to "Lnet/minecraft/server/level/ServerPlayer;m_6667_(Lnet/minecraft/world/damagesource/DamageSource;)V"),
+            "LifePlacementMixin" to mapOf("place" to "Lnet/minecraft/world/item/BlockItem;m_40576_(Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/InteractionResult;"),
+            "LifeNativeStatsMixin" to mapOf("setValue" to "Lnet/minecraft/stats/ServerStatsCounter;m_6085_(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/stats/Stat;I)V"),
+            "LifeNativePlayerMixin" to mapOf("eat" to "Lnet/minecraft/world/entity/player/Player;m_5584_(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/item/ItemStack;", "giveExperiencePoints" to "Lnet/minecraft/world/entity/player/Player;m_6756_(I)V", "giveExperienceLevels" to "Lnet/minecraft/world/entity/player/Player;m_6749_(I)V"),
+            "LifeNativeCakeMixin" to mapOf("eat" to "Lnet/minecraft/world/level/block/CakeBlock;m_51185_(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/world/InteractionResult;",
+                "Lnet/minecraft/world/food/FoodData;eat(IF)V" to "Lnet/minecraft/world/food/FoodData;m_38707_(IF)V"),
+            "LifeNativeServerPlayerMixin" to mapOf("setExperienceLevels" to "Lnet/minecraft/server/level/ServerPlayer;m_9174_(I)V", "setExperiencePoints" to "Lnet/minecraft/server/level/ServerPlayer;m_8985_(I)V",
+                "setGameMode" to "Lnet/minecraft/server/level/ServerPlayer;m_143403_(Lnet/minecraft/world/level/GameType;)Z", "giveExperienceLevels" to "Lnet/minecraft/server/level/ServerPlayer;m_6749_(I)V"),
+            "DeathCauseAccessor" to mapOf("causeOfDeath" to "f_95907_:Lnet/minecraft/network/chat/Component;"),
             "HealthDataItemCommitMixin" to mapOf(
-                "setValue(Ljava/lang/Object;)V" to "m_135397_",
-                "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;value:Ljava/lang/Object;" to "f_135391_"),
+                "setValue(Ljava/lang/Object;)V" to "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;m_135397_(Ljava/lang/Object;)V",
+                "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;value:Ljava/lang/Object;" to "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;f_135391_:Ljava/lang/Object;"),
             "SynchedEntityDataCommitMixin" to mapOf(
-                "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;setValue(Ljava/lang/Object;)V" to "m_135397_",
-                "set(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;Z)V" to "m_276349_",
-                "assignValue(Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;Lnet/minecraft/network/syncher/SynchedEntityData\$DataValue;)V" to "m_135375_"),
-            "FoodDataRawAccess" to mapOf("saturationLevel" to "f_38697_", "foodLevel" to "f_38696_"),
-            "ToastVisibilityMixin" to mapOf("render" to "m_94920_"),
-            "PlayerDamageMixin" to mapOf("actuallyHurt" to "m_6475_",
-                "Lnet/minecraft/world/entity/player/Player;setHealth(F)V" to "m_21153_",
-                "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V" to "m_7911_"),
-            "MantleHealthMixin" to mapOf("Lnet/minecraft/world/entity/player/Player;getHealth()F" to "m_21223_"),
-            "LivingHealthMixin" to mapOf("heal" to "m_5634_", "setHealth" to "m_21153_",
-                "Lnet/minecraft/world/entity/LivingEntity;setHealth(F)V" to "m_21153_",
-                "Lnet/minecraft/network/syncher/SynchedEntityData;set(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;)V" to "m_135381_"),
-            "PlayerMeleeBonusMixin" to mapOf("attack" to "m_5706_",
-                "Lnet/minecraft/world/item/enchantment/EnchantmentHelper;getDamageBonus(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/MobType;)F" to "m_44833_",
-                "Lnet/minecraft/world/entity/LivingEntity;hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z" to "m_6469_")
+                "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;setValue(Ljava/lang/Object;)V" to "Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;m_135397_(Ljava/lang/Object;)V",
+                "set(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;Z)V" to "Lnet/minecraft/network/syncher/SynchedEntityData;m_276349_(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;Z)V",
+                "assignValue(Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;Lnet/minecraft/network/syncher/SynchedEntityData\$DataValue;)V" to "Lnet/minecraft/network/syncher/SynchedEntityData;m_135375_(Lnet/minecraft/network/syncher/SynchedEntityData\$DataItem;Lnet/minecraft/network/syncher/SynchedEntityData\$DataValue;)V"),
+            "FoodDataRawAccess" to mapOf("saturationLevel" to "f_38697_:F", "foodLevel" to "f_38696_:I"),
+            "ToastVisibilityMixin" to mapOf("render" to "Lnet/minecraft/client/gui/components/toasts/ToastComponent;m_94920_(Lnet/minecraft/client/gui/GuiGraphics;)V"),
+            "PlayerDamageMixin" to mapOf("actuallyHurt" to "Lnet/minecraft/world/entity/player/Player;m_6475_(Lnet/minecraft/world/damagesource/DamageSource;F)V",
+                "Lnet/minecraft/world/entity/player/Player;setHealth(F)V" to "Lnet/minecraft/world/entity/player/Player;m_21153_(F)V",
+                "Lnet/minecraft/world/entity/player/Player;setAbsorptionAmount(F)V" to "Lnet/minecraft/world/entity/player/Player;m_7911_(F)V"),
+            "MantleHealthMixin" to mapOf("Lnet/minecraft/world/entity/player/Player;getHealth()F" to "Lnet/minecraft/world/entity/player/Player;m_21223_()F"),
+            "LivingHealthMixin" to mapOf("heal" to "Lnet/minecraft/world/entity/LivingEntity;m_5634_(F)V", "setHealth" to "Lnet/minecraft/world/entity/LivingEntity;m_21153_(F)V",
+                "Lnet/minecraft/world/entity/LivingEntity;setHealth(F)V" to "Lnet/minecraft/world/entity/LivingEntity;m_21153_(F)V",
+                "Lnet/minecraft/network/syncher/SynchedEntityData;set(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;)V" to "Lnet/minecraft/network/syncher/SynchedEntityData;m_135381_(Lnet/minecraft/network/syncher/EntityDataAccessor;Ljava/lang/Object;)V"),
+            "PlayerMeleeBonusMixin" to mapOf("attack" to "Lnet/minecraft/world/entity/player/Player;m_5706_(Lnet/minecraft/world/entity/Entity;)V",
+                "Lnet/minecraft/world/item/enchantment/EnchantmentHelper;getDamageBonus(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/MobType;)F" to "Lnet/minecraft/world/item/enchantment/EnchantmentHelper;m_44833_(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/MobType;)F",
+                "Lnet/minecraft/world/entity/LivingEntity;hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z" to "Lnet/minecraft/world/entity/LivingEntity;m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z")
         )
         // These source-spike mixins compile into the JAR but are deliberately not registered.
         // Validate their generated mappings without treating them as active runtime hooks.
@@ -251,7 +257,14 @@ val verifyRuntimeRefmap by tasks.registering {
             check(config["required"] == true && config["package"] == namespace
                     && config["refmap"] == "deaths_door.refmap.json"
                     && config["plugin"] == "$namespace.MantleCompatibilityPlugin") { "Invalid runtime mixin/refmap metadata" }
-            val registered = listOf("mixins", "client", "server").flatMap { (config[it] as? List<*>) ?: emptyList<Any>() }
+            val expectedClient = setOf("DeathCauseAccessor", "ForgeHealthMixin", "MantleHealthMixin", "ToastVisibilityMixin", "ToastClockMixin")
+            val expectedCommon = (expected.keys - dormant) + unmappedNative - expectedClient
+            fun requireSide(side: String, names: Set<String>): List<*> {
+                val actual = if (config.containsKey(side)) config[side] as? List<*> ?: error("Malformed mixin side $side") else emptyList<Any>()
+                check(actual.size == names.size && actual.toSet() == names) { "Wrong $side mixin set: $actual, expected $names" }
+                return actual
+            }
+            val registered = requireSide("mixins", expectedCommon) + requireSide("client", expectedClient) + requireSide("server", emptySet())
             check(registered.size == registered.toSet().size && registered.toSet() == (expected.keys - dormant) + unmappedNative) {
                 "Registered mixins must all be covered by the runtime refmap contract: $registered"
             }
@@ -273,16 +286,9 @@ val verifyRuntimeRefmap by tasks.registering {
                 expected.forEach { (name, selectors) ->
                     val mappings = types[prefix + name] as? Map<*, *> ?: throw GradleException("Missing $name mappings")
                     check(mappings.keys == selectors.keys) { "Incomplete/stale $name reference selectors: $mappings" }
-                    selectors.forEach { (selector, alias) ->
+                    selectors.forEach { (selector, exactReference) ->
                         val mapped = mappings[selector] as? String ?: throw GradleException("Missing $name.$selector")
-                        val reference = if (mapped.startsWith("L")) mapped.substringAfter(';') else mapped
-                        val member = reference.substringBefore('(').substringBefore(':')
-                        check(if (alias.startsWith("net/")) mapped == alias else member == alias) {
-                            "Incorrect production alias for $name.$selector: $mapped"
-                        }
-                        if ('(' in selector) check(mapped.substringAfter('(') == selector.substringAfter('(')) {
-                            "Incorrect production descriptor for $name.$selector: $mapped"
-                        }
+                        check(mapped == exactReference) { "Incorrect production reference for $name.$selector: $mapped (expected $exactReference)" }
                     }
                 }
             }
@@ -320,10 +326,13 @@ tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
 tasks.test {
     useJUnitPlatform()
     inputs.files(mantleNative, epicNative)
+    inputs.file(layout.projectDirectory.file("build.gradle.kts"))
+    inputs.file(generatedRefmap).withPathSensitivity(PathSensitivity.RELATIVE)
+    dependsOn(tasks.named("compileJava"))
     doFirst {
         systemProperty("injury.epic.native", epicNative.singleFile.absolutePath)
         systemProperty("injury.mantle.native", mantleNative.singleFile.absolutePath)
-        systemProperty("injury.main.refmap", layout.buildDirectory.file("tmp/compileJava/compileJava-refmap.json").get().asFile.absolutePath)
+        systemProperty("injury.main.refmap", generatedRefmap.get().asFile.absolutePath)
     }
 }
 
@@ -354,20 +363,24 @@ tasks.matching { it.name == "prepareRunGameTestServer" }.configureEach {
 }
 
 val verifyNativeSetup by tasks.registering(Exec::class) {
-    commandLine("python3", "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_native_properties.py")
+    commandLine("python3", "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_native_*.py")
 }
 val prepareNativeProperties by tasks.registering(Exec::class) {
     commandLine("python3", "-B", "scripts/ensure_native_properties.py", nativeRunDirectory.absolutePath)
 }
-tasks.matching { it.name == "runGameTestServer" }.configureEach { dependsOn(prepareNativeProperties) }
+tasks.matching { it.name == "runGameTestServer" }.configureEach {
+    // The retained attempt path is allocated during configuration and must never be replayed.
+    notCompatibleWithConfigurationCache("Native attempts require a fresh configuration-scoped directory")
+    dependsOn(prepareNativeProperties)
+}
 val verifyNativeDiagnostics by tasks.registering {
     dependsOn("headlessGameTest")
     doLast {
         val log = nativeRunDirectory.resolve("logs/latest.log")
         check(log.isFile) { "Missing actual native fixture diagnostics: $log" }
         val text = log.readText()
-        check(text.contains("All 30 required tests passed") && text.contains("30 GAME TESTS COMPLETE")) {
-            "Missing thirty-test native completion: $log"
+        exec {
+            commandLine("python3", "-B", "scripts/native_counts.py", includeEpicNative.toString(), log.absolutePath)
         }
         val failures = text.lineSequence().filter { line ->
             listOf("/ERROR]", "/FATAL]", "[ERROR]", "[FATAL]", "Mixin apply failed").any(line::contains)

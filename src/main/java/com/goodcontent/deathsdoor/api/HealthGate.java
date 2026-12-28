@@ -115,7 +115,7 @@ public interface HealthGate {
         }
         double budget = kind == WriteKind.HEAL_CALL ? source.earnedBudget()
                 : kind == WriteKind.DIRECT || kind == WriteKind.UNKNOWN_INTERNAL
-                ? Math.max(0, (double) raw - before) : 0;
+                ? positiveNativeBudget(before, raw) : 0;
         return new Sources.Origin(kind, budget, source.maximumTarget());
     }
 
@@ -138,31 +138,38 @@ public interface HealthGate {
             public Decision beforeWrite(WriteContext c) { return identityDecision(c.projectedNativeTarget()); }
             public void afterWrite(WriteContext c, Decision d, float after, boolean normal) {}
         };
-        private volatile HealthGate installed;
+        private record Installation(HealthGate gate, boolean primitive) {}
+        private volatile Installation installed;
         private ResourceLocation owner;
         public synchronized Registration install(ResourceLocation owner, int expectedAbi, HealthGate gate) {
             Objects.requireNonNull(owner, "owner");
             Objects.requireNonNull(gate, "gate");
             if (expectedAbi != ABI) throw new IllegalArgumentException("HealthGate ABI mismatch: " + expectedAbi);
+            return admit(owner, gate, false);
+        }
+        private Registration admit(ResourceLocation owner, HealthGate gate, boolean primitive) {
+            Objects.requireNonNull(owner, "owner");
+            Objects.requireNonNull(gate, "gate");
             if (installed != null) throw new IllegalStateException("HealthGate already installed by " + this.owner);
             this.owner = owner;
-            this.installed = gate;
-            return () -> installed == gate;
+            var entry = new Installation(gate, primitive);
+            installed = entry;
+            return () -> installed == entry;
         }
         public synchronized PrimitiveRegistration installPrimitive(ResourceLocation owner, int expectedAbi,
                                                                     PrimitiveHealthGate gate) {
             if (expectedAbi != PRIMITIVE_ABI) throw new IllegalArgumentException("Primitive HealthGate ABI mismatch: " + expectedAbi);
-            Registration lease = install(owner, ABI, gate);
+            Registration lease = admit(owner, gate, true);
             return new PrimitiveRegistration() {
                 public boolean active() { return lease.active(); }
                 public boolean recoveryEnabled() { return false; } // No verifier/enablement in this spike.
             };
         }
         public PrimitiveHealthGate currentPrimitive() {
-            HealthGate gate = installed;
-            return gate instanceof PrimitiveHealthGate primitive ? primitive : null;
+            Installation entry = installed;
+            return entry != null && entry.primitive() ? (PrimitiveHealthGate) entry.gate() : null;
         }
-        public HealthGate current() { HealthGate gate = installed; return gate == null ? identity : gate; }
+        public HealthGate current() { Installation entry = installed; return entry == null ? identity : entry.gate(); }
         public boolean installed() { return installed != null; }
     }
     final class Global {
@@ -200,14 +207,10 @@ public interface HealthGate {
             return scope;
         }
         public Origin claim(Object subject) {
-            for (var scope : stack.get()) {
-                if (scope.subject == subject) {
-                    if (scope.claimed) return DIRECT;
-                    scope.claimed = true;
-                    return scope.origin;
-                }
-            }
-            return DIRECT;
+            var scope = stack.get().peek();
+            if (scope == null || scope.subject != subject || scope.claimed) return DIRECT;
+            scope.claimed = true;
+            return scope.origin;
         }
         public int depth() { return stack.get().size(); }
     }

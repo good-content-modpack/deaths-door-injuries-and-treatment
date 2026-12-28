@@ -9,8 +9,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.phys.EntityHitResult;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.*;
 import net.minecraftforge.event.TickEvent;
@@ -61,15 +59,22 @@ public final class ClientRevivalInput {
         inventoryScreen = screen; scroll = 0; MendUi.clear();
         Panel panel = panel(screen);
         mend = Button.builder(Component.literal("Mend"), button -> {
+            if (screen.getRecipeBookComponent().isVisible()) return;
             var player = Minecraft.getInstance().player;
             if (player == null) return;
             ClientRevivalState.get(player.getUUID()).ifPresent(MendUi::toggle);
         }).bounds(panel.x + 2, panel.y, panel.width - 4, 20).build();
+        mend.visible = !screen.getRecipeBookComponent().isVisible();
         event.addListener(mend);
         openOwnBody();
     }
+    @SubscribeEvent public static void inventoryVisibility(ScreenEvent.Render.Pre event) {
+        if (event.getScreen() == inventoryScreen && mend != null)
+            mend.visible = !inventoryScreen.getRecipeBookComponent().isVisible();
+    }
     @SubscribeEvent public static void inventoryRender(ScreenEvent.Render.Post event) {
-        if (!(event.getScreen() instanceof InventoryScreen screen) || screen != inventoryScreen) return;
+        if (!(event.getScreen() instanceof InventoryScreen screen) || screen != inventoryScreen
+                || screen.getRecipeBookComponent().isVisible()) return;
         Panel panel = panel(screen);
         var graphics = event.getGuiGraphics();
         var player = Minecraft.getInstance().player;
@@ -78,16 +83,19 @@ public final class ClientRevivalInput {
         graphics.fill(panel.x, panel.y + 24, panel.x + panel.width, panel.y + panel.height, MendUi.PAPER);
         graphics.drawString(Minecraft.getInstance().font, "MAIMS", panel.x + 3, panel.y + 27, MendUi.MUTED, false);
         if (body != null) {
-            scroll = Math.min(scroll, MendUi.maxScroll(body, listHeight));
-            if (MendUi.maxScroll(body, listHeight) > 0)
+            var entries = MendUi.entries(body);
+            int maxScroll = MendUi.maxScroll(entries, listHeight);
+            scroll = Math.min(scroll, maxScroll);
+            if (maxScroll > 0)
                 graphics.drawString(Minecraft.getInstance().font, "↕",
                         panel.x + panel.width - 10, panel.y + 27, MendUi.MUTED, false);
-            MendUi.renderList(graphics, Minecraft.getInstance().font, body,
+            MendUi.renderList(graphics, Minecraft.getInstance().font, entries,
                     panel.x + 2, listY, panel.width - 4, listHeight, scroll);
-            MendUi.progress(graphics, Minecraft.getInstance().font, body,
+            var presentation = MendUi.presentation(body);
+            MendUi.progress(graphics, Minecraft.getInstance().font, presentation,
                     panel.x + 3, panel.y + panel.height - 23, panel.width - 6);
-            mend.active = body.treatmentActive() || !MendUi.entries(body).isEmpty();
-            mend.setMessage(Component.literal(body.treatmentActive() ? "Cancel" : "Mend"));
+            mend.active = presentation.enabled();
+            mend.setMessage(Component.literal(presentation.action()));
         } else {
             graphics.drawString(Minecraft.getInstance().font, "Loading...", panel.x + 3, listY + 8,
                     MendUi.MUTED, false);
@@ -95,7 +103,8 @@ public final class ClientRevivalInput {
         }
     }
     @SubscribeEvent public static void inventoryScroll(ScreenEvent.MouseScrolled.Pre event) {
-        if (!(event.getScreen() instanceof InventoryScreen screen) || screen != inventoryScreen) return;
+        if (!(event.getScreen() instanceof InventoryScreen screen) || screen != inventoryScreen
+                || screen.getRecipeBookComponent().isVisible()) return;
         Panel panel = panel(screen);
         int listY = panel.y + 39, listHeight = panel.height - 69;
         if (event.getMouseX() < panel.x || event.getMouseX() >= panel.x + panel.width
@@ -113,15 +122,6 @@ public final class ClientRevivalInput {
         if (player != null && Minecraft.getInstance().getConnection() != null)
             RevivalNetwork.CHANNEL.sendToServer(new BodyActionPacket(player.getUUID(), BodyActionPacket.CLOSE));
         inventoryScreen = null; mend = null; scroll = 0; MendUi.clear();
-    }
-    @SubscribeEvent public static void interaction(InputEvent.InteractionKeyMappingTriggered event) {
-        var mc = Minecraft.getInstance();
-        if (event.isUseItem() && mc.screen == null && mc.player != null
-                && mc.hitResult instanceof EntityHitResult hit
-                && hit.getEntity() instanceof Player other && mc.player.distanceToSqr(other) <= 9) {
-            event.setCanceled(true); event.setSwingHand(false);
-            RevivalNetwork.CHANNEL.sendToServer(BodyActionPacket.open(other.getUUID()));
-        }
     }
     @SubscribeEvent public static void tick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {

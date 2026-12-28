@@ -58,9 +58,10 @@ public final class MaimRenderObservation {
             // Public renderer identity only; private layer registration remains a pinned
             // native contract test, not an unlisted runtime-reflection boundary.
             String rendererIdentity = vanillaRenderer.getClass().getName();
-            String nativeDetails = "Epic absent";
-            if (ModList.get().getModContainerById("epicfight")
-                    .map(mod -> "20.15.5".equals(mod.getModInfo().getVersion().toString())).orElse(false)) {
+            String epicVersion = ModList.get().getModContainerById("epicfight")
+                    .map(mod -> mod.getModInfo().getVersion().toString()).orElse(null);
+            String nativeDetails = epicVersion == null ? "Epic absent" : "Epic installed version=" + epicVersion + " (not probed)";
+            if ("20.15.5".equals(epicVersion)) {
                 AbstractClientPlayerPatch<AbstractClientPlayer> patch = EpicFightCapabilities.getEntityPatch(
                         player, AbstractClientPlayerPatch.class);
                 var renderer = ClientEngine.getInstance().renderEngine.getEntityRenderer(EntityType.PLAYER);

@@ -406,9 +406,9 @@ public final class RevivalGameTests {
                         };
                         RevivalManager.openBody(subject.player, subject.player);
                         RevivalManager.startTreatment(subject.player, subject.player);
-                    } catch (Throwable failure) { teammate.cleanup(); subject.fail(failure); }
+                    } catch (Throwable failure) { subject.fail(teammate.cleanup(failure)); }
                 });
-            } catch (Throwable failure) { teammate.cleanup(); subject.fail(failure); }
+            } catch (Throwable failure) { subject.fail(teammate.cleanup(failure)); }
         });
     }
 
@@ -487,7 +487,7 @@ public final class RevivalGameTests {
         final ServerPlayer player;
         final DeathProbe probe;
         final io.netty.channel.embedded.EmbeddedChannel channel;
-        boolean finished;
+        boolean finished, cleaned;
         Fixture(GameTestHelper helper) {
             this.helper = helper;
             player = new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(), new GameProfile(UUID.randomUUID(), "body-" + UUID.randomUUID().toString().substring(0, 8)));
@@ -505,20 +505,24 @@ public final class RevivalGameTests {
         void atReady(Runnable checks) { helper.runAtTickTime(65, () -> finish(checks)); }
         void finish(Runnable checks) {
             if (finished) return;
-            try { checks.run(); cleanup(); helper.succeed(); }
-            catch (Throwable failure) { fail(failure); }
+            complete(FixtureCleanup.attempt(null, checks));
         }
-        void fail(Throwable failure) {
-            if (finished) return;
-            failure.printStackTrace(); cleanup(); helper.fail(failure.toString());
-        }
-        void cleanup() {
+        void fail(Throwable failure) { complete(failure); }
+        private void complete(Throwable failure) {
             if (finished) return;
             finished = true;
-            MinecraftForge.EVENT_BUS.unregister(probe);
-            player.server.getPlayerList().remove(player);
-            player.discard();
-            channel.finishAndReleaseAll();
+            FixtureCleanup.report(helper, cleanup(failure));
+        }
+        void cleanup() {
+            Throwable failure = cleanup(null);
+            if (failure instanceof RuntimeException e) throw e;
+            if (failure instanceof Error e) throw e;
+        }
+        private Throwable cleanup(Throwable failure) {
+            if (cleaned) return failure;
+            cleaned = true;
+            return FixtureCleanup.attempt(failure, () -> MinecraftForge.EVENT_BUS.unregister(probe),
+                    () -> player.server.getPlayerList().remove(player), player::discard, channel::finishAndReleaseAll);
         }
     }
     public static final class DeathProbe {

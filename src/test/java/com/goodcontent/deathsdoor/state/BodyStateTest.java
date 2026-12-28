@@ -31,6 +31,18 @@ class BodyStateTest {
         assertEquals(BodyState.HitResult.FINAL_DEATH, state.resolveHit(true, Region.TORSO, MaimType.OPENED, 1, () -> .50, T));
         assertEquals(2, state.activeMaims().size());
     }
+    @Test void leavingDoorRemovesFatalityRollButKeepsTheInjuryPreview() {
+        var state = new BodyState(); var id = UUID.randomUUID();
+        state.enterDoor(0);
+        state.addMaim(Region.HEAD, MaimType.CRACKED, 0);
+        var down = BodySnapshot.of(id, 0, 20, state, 1, T);
+        assertEquals(.40, down.deathProbability(), 1e-12);
+        assertTrue(state.tryHeal(40));
+        var up = BodySnapshot.of(id, 2, 20, state, 40, T);
+        assertEquals(0, up.deathProbability());
+        assertEquals(.30, up.injuryRiskPreview(), 1e-12);
+    }
+
     @Test void healingBoundaryIsFortyTicksAndHitsDoNotRestartIt() {
         BodyState state = new BodyState(); state.enterDoor(100); state.addMaim(Region.LEFT_LEG, MaimType.CRACKED, 100);
         state.enterDoor(120);
@@ -89,6 +101,44 @@ class BodyStateTest {
         for (int i = 0; i < 5; i++) assertTrue(ids.add(loaded.addMaim(Region.HEAD, MaimType.CRACKED, 7).id()));
         assertEquals(loaded.activeMaims(), BodyState.load(loaded.save(), 8).activeMaims());
     }
+    @Test void incompleteSavedHistoryIsSkippedWithoutChangingValidTreatmentOrLiveMaim() {
+        BodyState state = new BodyState();
+        state.addMaim(Region.LEFT_ARM, MaimType.OPENED, 1);
+        var valid = state.cureOldest(Region.LEFT_ARM, MaimType.OPENED, "test:care", 2).orElseThrow();
+        var stillInjured = state.addMaim(Region.LEFT_ARM, MaimType.OPENED, 3);
+        assertThrows(IllegalArgumentException.class, () -> state.cureOldest(Region.LEFT_ARM, MaimType.OPENED, " ", 4));
+        var saved = state.save();
+        var history = saved.getList("treatmentHistory", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        var noId = history.getCompound(0).copy();
+        noId.remove("id");
+        var zeroId = history.getCompound(0).copy();
+        zeroId.putLong("id", 0);
+        var noTreatment = history.getCompound(0).copy();
+        noTreatment.putLong("id", 99);
+        noTreatment.remove("itemId");
+        history.add(noId); history.add(zeroId); history.add(noTreatment);
+        var loaded = BodyState.load(saved, 4);
+        assertEquals(java.util.List.of(valid), loaded.treatmentHistory());
+        assertEquals(java.util.List.of(stillInjured), loaded.activeMaims());
+        assertEquals(loaded.treatmentHistory(), BodyState.load(loaded.save(), 5).treatmentHistory());
+    }
+
+    @Test void recapAcceptsCappedTuningAndFallsBackWhenItCannotBeRead() {
+        var saved = new net.minecraft.nbt.CompoundTag();
+        double[] values = {.15, .2, .5, .1, .5, 3, .5, 3, .1, 2, 8.0 / 3.0};
+        for (int i = 0; i < values.length; ++i) saved.putDouble("v" + i, values[i]);
+        saved.putInt("healing", 40);
+        saved.putInt("trauma", 1200);
+        assertEquals(.15, BodyTuning.fromRecap(saved).globalDeathPerMaim());
+        assertEquals(.5, BodyTuning.fromRecap(saved).torsoLimit());
+        assertThrows(IllegalArgumentException.class,
+                () -> new BodyTuning(.1, .2, .5, .1, Math.nextUp(.5), 3, .5, 3, .1, 2, 8.0 / 3.0, 40, 1200));
+        saved.putDouble("v4", 1);
+        assertSame(T, BodyTuning.fromRecap(saved));
+        saved.remove("v4");
+        assertSame(T, BodyTuning.fromRecap(saved));
+    }
+
     @Test void persistenceAndCopiesRetainHistoryWithoutSlots() {
         BodyState state = new BodyState(); state.enterDoor(100); state.addTrauma(100);
         for (int i = 0; i < 500; i++) {
@@ -123,6 +173,21 @@ class BodyStateTest {
         assertTrue(state.treatmentHistory().isEmpty());
         assertEquals(2, second.size());
     }
+    @Test void lightweightArmReductionMatchesTheSnapshotWithBilateralInjuriesAndHistory() {
+        BodyState state = new BodyState();
+        for (int i = 0; i < 500; ++i) {
+            state.addMaim(Region.LEFT_ARM, MaimType.CRACKED, i);
+            assertTrue(state.cureOldest(Region.LEFT_ARM, MaimType.CRACKED, "test:care", i).isPresent());
+        }
+        assertEquals(0, state.armReduction(600, T));
+        state.addMaim(Region.LEFT_ARM, MaimType.OPENED, 600);
+        state.addMaim(Region.RIGHT_ARM, MaimType.BURNT, 600);
+        state.addTrauma(600);
+        var snapshot = BodySnapshot.of(UUID.randomUUID(), 20, 20, state, 610, T);
+        assertEquals(snapshot.regionalReduction(Region.LEFT_ARM), state.armReduction(610, T));
+        assertEquals(snapshot.regionalReduction(Region.RIGHT_ARM), state.armReduction(610, T));
+    }
+
     @Test void snapshotIsImmutableAndUsesActualTuningForPressure() {
         BodyState state = new BodyState(); state.enterDoor(10); state.addMaim(Region.HEAD, MaimType.BURNT, 10);
         BodyTuning tuning = new BodyTuning(.2, .3, .5, .1, .5, 3, .5, 3, .1, 2, 8.0/3, 40, 1200);

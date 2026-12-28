@@ -40,10 +40,13 @@ class MaimNativeUvTest {
         List<Triangle> triangles = new ArrayList<>();
         for (int start = 0; start < indices.size(); start += 9) {
             float[] u = new float[3], v = new float[3];
+            for (int corner = 0; corner < 3; corner++)
+                u[corner] = uv.get(indices.get(start + corner * 3 + 1).getAsInt() * 2).getAsFloat();
+            boolean outerHelmet = MaimSurface.outerHelmetTriangle(u[0], u[1], u[2]);
             for (int corner = 0; corner < 3; corner++) {
                 int index = indices.get(start + corner * 3 + 1).getAsInt();
-                float rawU = uv.get(index * 2).getAsFloat(), rawV = uv.get(index * 2 + 1).getAsFloat();
-                u[corner] = armor ? MaimSurface.armorU(region, rawU) : MaimSurface.skinU(region, rawU, outer);
+                float rawU = u[corner], rawV = uv.get(index * 2 + 1).getAsFloat();
+                u[corner] = armor ? MaimSurface.armorU(region, rawU, outerHelmet) : MaimSurface.skinU(region, rawU, outer);
                 v[corner] = armor ? MaimSurface.armorV(rawV) : MaimSurface.skinV(region, rawV, outer);
             }
             triangles.add(new Triangle(u, v));
