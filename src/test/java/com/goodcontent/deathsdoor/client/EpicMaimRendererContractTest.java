@@ -191,7 +191,11 @@ class EpicMaimRendererContractTest {
         assertTrue(animated.contains("mesh.affectingJointIndices()[position]"));
         assertTrue(animated.contains("mesh.weights()[indices[i]]"));
         assertTrue(animated.contains("vertices.size() % 3 != 0"));
-        assertTrue(animated.contains("selected.add(show); selected.add(show); selected.add(show)"));
+        assertTrue(animated.contains("start < vertices.size(); start += 3"));
+        assertTrue(animated.contains("triangles.add(new ArmorTriangle(region, outer))"));
+        assertTrue(animated.contains("var triangle = triangles.get(vertex[0]++ / 3);"),
+                "All three vertices must use the same triangle classification");
+        assertTrue(animated.contains("if (triangle.region() == region) mark.draw("));
         assertTrue(animated.contains("hidden.forEach(MeshPart::setHidden)"));
         assertFalse(animated.contains("isBattleMode"), "Native overrideRender, not guessed combat state, owns dispatch");
         assertFalse(animated.contains("Minecraft.getInstance().screen"), "Native inventory/Mend avatars must share world routing");
