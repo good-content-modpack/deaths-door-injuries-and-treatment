@@ -205,6 +205,11 @@ public final class RevivalGameTests {
             BodyState body = RevivalManager.state(f.player);
             body.enterDoor(RevivalManager.now(f.player), RevivalConfig.tuning());
             RevivalManager.setHealthInternal(f.player, RevivalManager.SENTINEL);
+            // This case exercises a survived check, not immunity: even zero maims carry
+            // 10% base risk. BodyStateTest covers both sides of that exact threshold.
+            require(body.activeMaims().isEmpty() && RevivalManager.snapshot(f.player).deathProbability() == .10,
+                "Expected the uninjured Death's Door base risk");
+            f.player.getRandom().setSeed(12345L);
             require(f.player.hurt(f.player.damageSources().fall(), 2), "Death's Door hit was rejected");
             require(f.player.isAlive() && body.activeMaims().size() == 1, "Zero-maim hit did not guarantee precisely one injury");
             require(f.probe.deaths == 0, "Zero-maim hit entered final-death listeners");
