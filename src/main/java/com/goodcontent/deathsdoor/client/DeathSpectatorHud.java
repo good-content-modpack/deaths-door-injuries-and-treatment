@@ -91,15 +91,21 @@ public final class DeathSpectatorHud {
         g.drawCenteredString(mc.font, mc.font.plainSubstrByWidth(cause == null ? "Spectating" : cause, width), mid, 10, 0xFFF4E6C7);
         if (!summary.isEmpty()) g.drawCenteredString(mc.font, mc.font.plainSubstrByWidth(summary + "   ["
                 + mc.options.keyInventory.getTranslatedKeyMessage().getString() + "] Details", width), mid, 22, 0xFFC4B99E);
-        String normal = "[" + key + "] Respawn at your spawn with retained gear";
-        String change = "[Shift + " + key + "] Scout from home (cannot cancel)\nYour gear goes straight into a public cache at home.";
-        var main = mc.font.split(Component.literal(normal), width);
-        var warning = mc.font.split(Component.literal(!notice.isEmpty() ? notice : relocate ? change : ""), width);
+        var normal = Component.literal("[" + key + "] Respawn at home").withStyle(net.minecraft.ChatFormatting.BOLD);
+        String change = "[Shift + " + key + "] Scout a new home — cannot be undone\n"
+                + "Retained gear goes to a public cache near your old home.";
+        var main = mc.font.split(normal, width);
+        String details = relocate ? change + (notice.isEmpty() ? "" : "\n" + notice) : notice;
+        var warning = mc.font.split(Component.literal(details), width);
         int bottom = event.getWindow().getGuiScaledHeight() - 7;
-        int y = bottom - 11 * (main.size() + warning.size()) - 6;
-        g.fill(mid - width / 2 - 4, y - 5, mid + width / 2 + 4, bottom, 0xD0101C18);
-        for (var line : main) { g.drawCenteredString(mc.font, line, mid, y, 0xFFA8CEB2); y += 11; }
-        y += 3;
+        int y = bottom - 11 * (main.size() + 1 + warning.size()) - (warning.isEmpty() ? 3 : 12);
+        int left = mid - width / 2 - 4, right = mid + width / 2 + 4;
+        g.fill(left, y - 5, right, y + 11 * (main.size() + 1) + 3, 0xE016392C);
+        for (var line : main) { g.drawCenteredString(mc.font, line, mid, y, 0xFFE2FFDB); y += 11; }
+        g.drawCenteredString(mc.font, "Keep your retained gear", mid, y, 0xFFC4E5CA);
+        if (warning.isEmpty()) return;
+        y += 20;
+        g.fill(left, y - 4, right, bottom, 0xE02B1B13);
         for (var line : warning) { g.drawCenteredString(mc.font, line, mid, y, 0xFFFFCC81); y += 11; }
     }
 }
